@@ -9072,9 +9072,17 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
           .select('role, display_name')
           .eq('user_id', data.user.id)
           .maybeSingle();
-        if (pErr || !prof || prof.role !== 'dm') {
+        if (pErr) {
           await sb.auth.signOut();
-          throw new Error('Bu hesabın DM yetkisi yok (hazan_profiles role=dm olmalı).');
+          throw new Error('Profil sorgu hatası: ' + (pErr.code || '') + ' ' + (pErr.message || pErr));
+        }
+        if (!prof) {
+          await sb.auth.signOut();
+          throw new Error('hazan_profiles içinde kayıt bulunamadı (UID: ' + data.user.id + ').');
+        }
+        if (prof.role !== 'dm') {
+          await sb.auth.signOut();
+          throw new Error('Bu hesabın rolü "' + prof.role + '" (dm olmalı).');
         }
         state.session = { authenticated: true, role: 'dm', charId: null, authUid: data.user.id, authEmail: data.user.email };
         saveLocalSession(state.session);
