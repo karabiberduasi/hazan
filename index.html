@@ -528,7 +528,7 @@
   </div>
 
   <!-- LOGIN MODAL (Opened from top-right Giriş Yap button) -->
-  <div id="loginModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+  <div id="loginModal" class="hidden fixed inset-0 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4" style="z-index: 90;">
     <div class="w-full max-w-md mono-card rounded-2xl p-6 space-y-5 shadow-2xl">
       <div class="flex items-center justify-between">
         <div>
@@ -562,18 +562,13 @@
         </button>
       </form>
 
-      <form id="dmLoginForm" class="hidden space-y-3.5">
+      <form id="dmLoginForm" class="hidden space-y-4">
         <div>
-          <label for="loginDmEmail" class="block text-[11px] font-medium text-zinc-400 mb-1.5">DM E-posta (Supabase Auth)</label>
-          <input id="loginDmEmail" type="email" required autocomplete="username" placeholder="dm@ornek.com" class="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-emerald-500 transition" />
+          <label for="loginDmPin" class="block text-[11px] font-medium text-zinc-400 mb-1.5">Anlatıcı (DM) Şifresi</label>
+          <input id="loginDmPin" type="password" required placeholder="Yönetici şifresini girin" class="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-zinc-500 transition" />
         </div>
-        <div>
-          <label for="loginDmPin" class="block text-[11px] font-medium text-zinc-400 mb-1.5">DM Şifresi</label>
-          <input id="loginDmPin" type="password" required autocomplete="current-password" placeholder="Supabase şifreni gir" class="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-emerald-500 transition" />
-        </div>
-        <p class="text-[10px] text-emerald-400/90">Doğrulama tarayıcıda değil, doğrudan Supabase Auth + <code>hazan_profiles</code> RLS üzerinde yapılır.</p>
-        <p id="dmLoginError" class="hidden text-xs text-rose-200 bg-rose-950/60 border border-rose-700/70 rounded-lg px-3 py-2"></p>
-        <button id="dmLoginSubmitBtn" type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-sm font-extrabold transition flex items-center justify-center gap-2">
+        <p id="dmLoginError" class="hidden text-xs text-zinc-200 bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2"></p>
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-black text-sm font-bold transition flex items-center justify-center gap-2">
           DM Admin Panelini Aç <i data-lucide="shield" class="w-4 h-4"></i>
         </button>
       </form>
@@ -3349,6 +3344,29 @@
       loop();
     }
 
+    function setLoginModeUI(mode) {
+      loginMode = mode === 'dm' ? 'dm' : 'player';
+      const pBtn = document.getElementById('loginModePlayerBtn');
+      const dBtn = document.getElementById('loginModeDmBtn');
+      const pForm = document.getElementById('playerLoginForm');
+      const dForm = document.getElementById('dmLoginForm');
+      const pErr = document.getElementById('playerLoginError');
+      const dErr = document.getElementById('dmLoginError');
+      if (pErr) pErr.classList.add('hidden');
+      if (dErr) dErr.classList.add('hidden');
+      if (loginMode === 'player') {
+        if (pBtn) pBtn.className = 'py-2 rounded-lg text-xs font-bold bg-white text-black transition cursor-pointer';
+        if (dBtn) dBtn.className = 'py-2 rounded-lg text-xs font-semibold text-zinc-400 hover:text-white transition cursor-pointer';
+        if (pForm) pForm.classList.remove('hidden');
+        if (dForm) dForm.classList.add('hidden');
+      } else {
+        if (dBtn) dBtn.className = 'py-2 rounded-lg text-xs font-bold bg-white text-black transition cursor-pointer';
+        if (pBtn) pBtn.className = 'py-2 rounded-lg text-xs font-semibold text-zinc-400 hover:text-white transition cursor-pointer';
+        if (dForm) dForm.classList.remove('hidden');
+        if (pForm) pForm.classList.add('hidden');
+      }
+    }
+
     function renderLoginView() {
       const splashView = document.getElementById('splashView');
       const loginView = document.getElementById('loginView');
@@ -3359,9 +3377,19 @@
 
       applySoundCloudUrl();
 
+      if (!state.session || typeof state.session !== 'object') {
+        state.session = { authenticated: false, role: null, charId: null };
+      }
+      if (state.session.authenticated && state.session.role === 'player' && !state.characters.some(ch => ch.id === state.session.charId)) {
+        state.session = { authenticated: false, role: null, charId: null };
+        if (typeof clearLocalSession === 'function') clearLocalSession();
+      }
+
       if (state.session.authenticated) {
         if (splashView) splashView.classList.add('hidden');
         loginView.classList.add('hidden');
+        const _lm = document.getElementById('loginModal');
+        if (_lm) _lm.classList.add('hidden');
         appShell.classList.remove('hidden');
         renderApp();
         return;
@@ -3377,22 +3405,7 @@
         startArchilectCanvas();
         loadGiphyBackgrounds();
       }
-      const pBtn = document.getElementById('loginModePlayerBtn');
-      const dBtn = document.getElementById('loginModeDmBtn');
-      const pForm = document.getElementById('playerLoginForm');
-      const dForm = document.getElementById('dmLoginForm');
-
-      if (loginMode === 'player') {
-        pBtn.className = 'py-2 rounded-lg text-xs font-bold bg-white text-black transition';
-        dBtn.className = 'py-2 rounded-lg text-xs font-semibold text-zinc-400 hover:text-white transition';
-        pForm.classList.remove('hidden');
-        dForm.classList.add('hidden');
-      } else {
-        dBtn.className = 'py-2 rounded-lg text-xs font-bold bg-white text-black transition';
-        pBtn.className = 'py-2 rounded-lg text-xs font-semibold text-zinc-400 hover:text-white transition';
-        dForm.classList.remove('hidden');
-        pForm.classList.add('hidden');
-      }
+      if (typeof setLoginModeUI === 'function') setLoginModeUI(loginMode || 'player');
 
       const playerChars = state.characters.filter(c => !c.isNpc);
       const sel = document.getElementById('loginPlayerSelect');
@@ -8964,6 +8977,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
       refreshLoginPlayerDropdown();
       if (typeof pullFromSupabase === 'function') pullFromSupabase(true);
       if (typeof pullStateFromCloud === 'function') pullStateFromCloud(true);
+      setLoginModeUI(loginMode || 'player');
       document.getElementById('loginModal').classList.remove('hidden');
       lucide.createIcons();
     });
@@ -9012,6 +9026,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
       });
     }
     document.getElementById('openLoginModalBtn').addEventListener('click', () => {
+      setLoginModeUI(loginMode || 'player');
       document.getElementById('loginModal').classList.remove('hidden');
       lucide.createIcons();
     });
@@ -9021,8 +9036,8 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
     document.getElementById('newAppResetBtn').addEventListener('click', () => {
       document.getElementById('appSuccessBanner').classList.add('hidden');
     });
-    document.getElementById('loginModePlayerBtn').addEventListener('click', () => { loginMode = 'player'; renderLoginView(); });
-    document.getElementById('loginModeDmBtn').addEventListener('click', () => { loginMode = 'dm'; renderLoginView(); });
+    document.getElementById('loginModePlayerBtn').addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); setLoginModeUI('player'); });
+    document.getElementById('loginModeDmBtn').addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); setLoginModeUI('dm'); });
 
     document.getElementById('playerLoginForm').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -9039,71 +9054,21 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
       saveState(); renderLoginView();
     });
 
-    document.getElementById('dmLoginForm').addEventListener('submit', async (e) => {
+    document.getElementById('dmLoginForm').addEventListener('submit', (e) => {
       e.preventDefault();
-      const email = (document.getElementById('loginDmEmail')?.value || '').trim();
-      const password = document.getElementById('loginDmPin').value;
+      const pin = document.getElementById('loginDmPin').value.trim();
       const errEl = document.getElementById('dmLoginError');
-      const btn = document.getElementById('dmLoginSubmitBtn');
+      if (pin !== state.dmPin) { errEl.textContent = 'Hatalı anlatıcı şifresi.'; errEl.classList.remove('hidden'); return; }
       errEl.classList.add('hidden');
-      if (!email || !password) {
-        errEl.textContent = 'E-posta ve şifre gerekli.';
-        errEl.classList.remove('hidden');
-        return;
-      }
-      if (!window._hazanSbClient && typeof initSupabaseRealtime === 'function') {
-        try { await initSupabaseRealtime(); } catch (_) {}
-      }
-      const sb = window._hazanSbClient;
-      if (!sb || !sb.auth) {
-        errEl.textContent = 'Supabase bağlantısı kurulamadı. Sayfayı yenileyip tekrar dene.';
-        errEl.classList.remove('hidden');
-        return;
-      }
-      const prevTxt = btn ? btn.innerHTML : '';
-      if (btn) { btn.disabled = true; btn.textContent = 'Doğrulanıyor...'; }
-      try {
-        const { data, error } = await sb.auth.signInWithPassword({ email, password });
-        if (error || !data?.user) {
-          throw new Error(error?.message || 'E-posta veya şifre hatalı.');
-        }
-        const { data: prof, error: pErr } = await sb
-          .from('hazan_profiles')
-          .select('role, display_name')
-          .eq('user_id', data.user.id)
-          .maybeSingle();
-        if (pErr) {
-          await sb.auth.signOut();
-          throw new Error('Profil sorgu hatası: ' + (pErr.code || '') + ' ' + (pErr.message || pErr));
-        }
-        if (!prof) {
-          await sb.auth.signOut();
-          throw new Error('hazan_profiles içinde kayıt bulunamadı (UID: ' + data.user.id + ').');
-        }
-        if (prof.role !== 'dm') {
-          await sb.auth.signOut();
-          throw new Error('Bu hesabın rolü "' + prof.role + '" (dm olmalı).');
-        }
-        state.session = { authenticated: true, role: 'dm', charId: null, authUid: data.user.id, authEmail: data.user.email };
-        saveLocalSession(state.session);
-        saveLocalTab('session');
-        state.activeTab = 'session';
-        document.getElementById('loginDmPin').value = '';
-        document.getElementById('loginModal').classList.add('hidden');
-        if (typeof pullFromSupabase === 'function') try { await pullFromSupabase(true); } catch (_) {}
-        renderLoginView();
-        showToast('Supabase Auth doğrulandı — DM olarak giriş yapıldı!');
-      } catch (err) {
-        errEl.textContent = err?.message || 'Giriş yapılamadı.';
-        errEl.classList.remove('hidden');
-      } finally {
-        if (btn) { btn.disabled = false; btn.innerHTML = prevTxt; if (window.lucide) lucide.createIcons(); }
-      }
+      state.session = { authenticated: true, role: 'dm', charId: null }; saveLocalSession(state.session); saveLocalTab('dm');
+      state.activeTab = 'dm';
+      document.getElementById('loginDmPin').value = '';
+      document.getElementById('loginModal').classList.add('hidden');
+      saveState(); renderLoginView();
     });
 
     document.getElementById('logoutBtn').addEventListener('click', () => {
       showPublicForm = false;
-      if (window._hazanSbClient?.auth) { try { window._hazanSbClient.auth.signOut(); } catch (_) {} }
       state.session = { authenticated: false, role: null, charId: null };
       clearLocalSession();
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(getSafePublicState(state))); } catch (_) {}
@@ -9392,7 +9357,6 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
       try {
         if (_sbChannel) { try { await _sbClient.removeChannel(_sbChannel); } catch (_) {} }
         _sbClient = window.supabase.createClient(url, key);
-        window._hazanSbClient = _sbClient;
         const actorKey = getCurrentActorKey();
         _sbChannel = _sbClient.channel('hazan-live-room', {
           config: { broadcast: { self: false }, presence: { key: actorKey } }
