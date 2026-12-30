@@ -562,13 +562,18 @@
         </button>
       </form>
 
-      <form id="dmLoginForm" class="hidden space-y-4">
+      <form id="dmLoginForm" class="hidden space-y-3.5">
         <div>
-          <label for="loginDmPin" class="block text-[11px] font-medium text-zinc-400 mb-1.5">Anlatıcı (DM) Şifresi</label>
-          <input id="loginDmPin" type="password" required placeholder="Yönetici şifresini girin" class="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-zinc-500 transition" />
+          <label for="loginDmEmail" class="block text-[11px] font-medium text-zinc-400 mb-1.5">DM E-posta (Supabase Auth)</label>
+          <input id="loginDmEmail" type="email" required autocomplete="username" placeholder="dm@ornek.com" class="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-emerald-500 transition" />
         </div>
-        <p id="dmLoginError" class="hidden text-xs text-zinc-200 bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2"></p>
-        <button type="submit" class="w-full py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-black text-sm font-bold transition flex items-center justify-center gap-2">
+        <div>
+          <label for="loginDmPin" class="block text-[11px] font-medium text-zinc-400 mb-1.5">DM Şifresi</label>
+          <input id="loginDmPin" type="password" required autocomplete="current-password" placeholder="Supabase şifreni gir" class="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-emerald-500 transition" />
+        </div>
+        <p class="text-[10px] text-emerald-400/90">Doğrulama tarayıcıda değil, doğrudan Supabase Auth + <code>hazan_profiles</code> RLS üzerinde yapılır.</p>
+        <p id="dmLoginError" class="hidden text-xs text-rose-200 bg-rose-950/60 border border-rose-700/70 rounded-lg px-3 py-2"></p>
+        <button id="dmLoginSubmitBtn" type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-sm font-extrabold transition flex items-center justify-center gap-2">
           DM Admin Panelini Aç <i data-lucide="shield" class="w-4 h-4"></i>
         </button>
       </form>
@@ -610,6 +615,7 @@
 
     <main class="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
       <div id="roleBanner" class="px-4 py-2.5 rounded-xl bg-zinc-900/60 border border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs"></div>
+      <section id="tab-session" class="hidden space-y-6"></section>
       <section id="tab-dm" class="hidden space-y-6"></section>
       <section id="tab-character" class="hidden space-y-6"></section>
       <section id="tab-gallery" class="hidden space-y-6"></section>
@@ -1134,6 +1140,147 @@
       { name: 'Gece Kuşu', desc: 'Şehir gece yaşar, o da öyle. Gece sahnelerinde zar bonusu alır.' }
     ];
     const SKILL_META_MAP = Object.fromEntries(SKILL_CATEGORIES.flatMap(cat => cat.skills).map(s => [s.key, s]));
+
+    const EXHAUSTION_LEVELS = [
+      { lvl: 0, label: 'Dinç', desc: 'Ceza yok.' },
+      { lvl: 1, label: 'Hafif Yorgun', desc: 'Yetenek zarlarında −1' },
+      { lvl: 2, label: 'Bitkin', desc: 'Hareket / kaçış hızı yarıya iner' },
+      { lvl: 3, label: 'Tükenmiş', desc: 'Saldırı & kurtarma zarlarında −2' },
+      { lvl: 4, label: 'Ağır Tükenmiş', desc: 'Maksimum can geçici yarıya iner' },
+      { lvl: 5, label: 'Çöküş', desc: 'Hız 0, ayakta durmakta zorlanır' },
+      { lvl: 6, label: 'Kritik Çöküş', desc: 'Ölüm eşiğinde / tamamen devre dışı' }
+    ];
+
+    function ensureRecoveryState(c) {
+      if (!c) return { shortRestsLeft: 2, shortRestsMax: 2, exhaustion: 0, inspiration: false, deathSaves: { successes: 0, failures: 0, stabilized: false, dead: false }, pendingRest: null };
+      if (!c.recovery || typeof c.recovery !== 'object') c.recovery = {};
+      if (typeof c.recovery.shortRestsMax !== 'number' || c.recovery.shortRestsMax < 1) c.recovery.shortRestsMax = 2;
+      if (typeof c.recovery.shortRestsLeft !== 'number') c.recovery.shortRestsLeft = c.recovery.shortRestsMax;
+      if (typeof c.recovery.exhaustion !== 'number') c.recovery.exhaustion = 0;
+      c.recovery.exhaustion = Math.max(0, Math.min(6, c.recovery.exhaustion));
+      if (typeof c.recovery.inspiration !== 'boolean') c.recovery.inspiration = false;
+      if (!c.recovery.deathSaves || typeof c.recovery.deathSaves !== 'object') {
+        c.recovery.deathSaves = { successes: 0, failures: 0, stabilized: false, dead: false };
+      }
+      if (!('pendingRest' in c.recovery)) c.recovery.pendingRest = null;
+      return c.recovery;
+    }
+
+    function pushRecoveryDice(roller, label, sides, raw, mod, color) {
+      const total = raw + mod;
+      const now = new Date();
+      const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const roll = {
+        id: 'rd_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        roller: roller || 'DM',
+        label: label || 'Dinlenme Zarı',
+        sides: sides,
+        raw: raw,
+        mod: mod,
+        total: total,
+        color: color || '#10b981',
+        time: time
+      };
+      if (typeof window._hazanPushLiveDice === 'function') {
+        window._hazanPushLiveDice(roll);
+      } else {
+        if (!Array.isArray(state.liveDiceFeed)) state.liveDiceFeed = [];
+        state.liveDiceFeed.unshift(roll);
+        state.liveDiceFeed = state.liveDiceFeed.slice(0, 20);
+      }
+      return roll;
+    }
+
+    function performShortRest(c, byDm = true) {
+      const rec = ensureRecoveryState(c);
+      if (rec.shortRestsLeft <= 0 && !byDm) {
+        showToast('Bugünlük kısa dinlenme hakkın kalmadı (DM sıfırlayabilir).');
+        return;
+      }
+      const dayMod = Math.max(0, getAttrEffectiveBonus(c, 'dayaniklilik'));
+      const raw = Math.floor(Math.random() * 6) + 1;
+      const heal = Math.max(1, raw + dayMod);
+      const maxHp = getMaxHp(c);
+      const oldHp = c.hp;
+      c.hp = Math.min(maxHp, c.hp + heal);
+      if (rec.shortRestsLeft > 0) rec.shortRestsLeft -= 1;
+      rec.pendingRest = null;
+      if (c.hp > 0 && rec.deathSaves) {
+        rec.deathSaves = { successes: 0, failures: 0, stabilized: false, dead: false };
+      }
+      pushRecoveryDice(c.name, `Kısa Dinlenme (+${c.hp - oldHp} HP)`, 6, raw, dayMod, '#10b981');
+      if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `${c.name} kısa dinlenme aldı (D6:${raw}+${dayMod} → +${c.hp - oldHp} HP)`);
+      saveState();
+      if (typeof pushToSupabase === 'function') try { pushToSupabase(true); } catch (_) {}
+      showToast(`${c.name} Kısa Dinlenme: D6(${raw}) + DAY(${dayMod}) → +${c.hp - oldHp} HP!`);
+    }
+
+    function performLongRest(c) {
+      const rec = ensureRecoveryState(c);
+      const dayMod = Math.max(0, getAttrEffectiveBonus(c, 'dayaniklilik'));
+      const maxHp = getMaxHp(c);
+      const raw = Math.floor(Math.random() * 20) + 1;
+      let heal = 0;
+      let tier = '';
+      if (raw === 20) {
+        heal = maxHp;
+        tier = 'Kusursuz Uyku (%100)';
+      } else if (raw >= 15) {
+        heal = Math.ceil(maxHp * 0.75) + dayMod;
+        tier = 'Derin Uyku (%75+DAY)';
+      } else if (raw >= 6) {
+        heal = Math.ceil(maxHp * 0.5) + dayMod;
+        tier = 'Normal Uyku (%50+DAY)';
+      } else {
+        heal = (Math.floor(Math.random() * 6) + 1) + dayMod;
+        tier = 'Kesintili Uyku (D6+DAY)';
+      }
+      const oldHp = c.hp;
+      c.hp = Math.min(maxHp, c.hp + heal);
+      rec.shortRestsLeft = rec.shortRestsMax;
+      rec.pendingRest = null;
+      rec.deathSaves = { successes: 0, failures: 0, stabilized: false, dead: false };
+      if (rec.exhaustion > 0) rec.exhaustion -= 1;
+      pushRecoveryDice(c.name, `Uzun Dinlenme — ${tier}`, 20, raw, 0, '#3b82f6');
+      if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `${c.name} uzun dinlenme aldı (D20:${raw} • ${tier} → +${c.hp - oldHp} HP)`);
+      saveState();
+      if (typeof pushToSupabase === 'function') try { pushToSupabase(true); } catch (_) {}
+      showToast(`${c.name} Uzun Dinlenme: D20(${raw}) • ${tier} → +${c.hp - oldHp} HP!`);
+    }
+
+    function rollDeathSave(c) {
+      const rec = ensureRecoveryState(c);
+      const ds = rec.deathSaves;
+      if (ds.dead) { showToast('Bu karakter zaten öldü (DM sıfırlayabilir).'); return; }
+      if (ds.stabilized) { showToast('Karakter zaten stabil.'); return; }
+      const raw = Math.floor(Math.random() * 20) + 1;
+      let outcome = '';
+      let color = '#ef4444';
+      if (raw === 20) {
+        c.hp = 1;
+        rec.deathSaves = { successes: 0, failures: 0, stabilized: false, dead: false };
+        outcome = 'MUCİZE! 1 HP ile ayağa kalktı!';
+        color = '#10b981';
+      } else if (raw === 1) {
+        ds.failures = Math.min(3, ds.failures + 2);
+        outcome = 'Kritik Kötü! (+2 Başarısızlık)';
+        if (ds.failures >= 3) { ds.dead = true; outcome = '3 Başarısızlık — Karakter ÖLDÜ!'; }
+      } else if (raw >= 10) {
+        ds.successes = Math.min(3, ds.successes + 1);
+        color = '#10b981';
+        outcome = 'Başarı (+1)';
+        if (ds.successes >= 3) { ds.stabilized = true; outcome = '3 Başarı — Karakter STABİL!'; }
+      } else {
+        ds.failures = Math.min(3, ds.failures + 1);
+        outcome = 'Başarısızlık (+1)';
+        if (ds.failures >= 3) { ds.dead = true; outcome = '3 Başarısızlık — Karakter ÖLDÜ!'; }
+      }
+      pushRecoveryDice(c.name, `Ölüm Eşiği — ${outcome}`, 20, raw, 0, color);
+      if (window._hazanLogLiveActivity) window._hazanLogLiveActivity(c.name, `Ölüm Eşiği zarı attı: D20(${raw}) → ${outcome}`);
+      saveState();
+      if (typeof pushToSupabase === 'function') try { pushToSupabase(true); } catch (_) {}
+      showToast(`Ölüm Eşiği D20(${raw}): ${outcome}`);
+    }
 
     function getMaxHp(c) {
       return 10 + (getAttrEffectiveBonus(c, 'dayaniklilik') * 2);
@@ -2234,32 +2381,21 @@
       } catch (e) { return null; }
     }
 
-    // Deploy ettikten sonra Google Apps Script Web App URL'sini buraya gömebilirsin:
-    const DEFAULT_CLOUD_SERVER_URL = 'https://script.google.com/macros/s/AKfycbyuiMmsRp4YUtCfTrDTdIbKNYCNl0yqiX0BmPbOk1h14E4wT3cViFoilORSJr_hc4eJ/exec';
+    // Google Sheets & Firebase kaldırıldı — Tek ana sunucu: Supabase Realtime + Yerel Yedek: IndexedDB
+    const DEFAULT_CLOUD_SERVER_URL = '';
 
-    function getActiveCloudUrl() {
-      return String(localStorage.getItem(CLOUD_URL_KEY) || DEFAULT_CLOUD_SERVER_URL || '').trim();
-    }
-
-    function isGasUrl(u) {
-      return /script\.google(usercontent)?\.com/i.test(String(u || ''));
-    }
-
-    function normalizeCloudUrl(u) {
-      const s = String(u || DEFAULT_CLOUD_SERVER_URL || '').trim().replace(/\/+$/, '');
-      if (!s) return '';
-      if (!/^https?:\/\//i.test(s)) return '';
-      if (isGasUrl(s)) return s;
-      return s.endsWith('.json') ? s : (s + '/hazan_campaign_state_v7.json');
-    }
+    function getActiveCloudUrl() { return ''; }
+    function isGasUrl() { return false; }
+    function normalizeCloudUrl() { return ''; }
 
     function mergeRemotePending(remotePending) {
       if (!Array.isArray(remotePending) || !remotePending.length) return 0;
       if (!Array.isArray(state.pendingCharacters)) state.pendingCharacters = [];
+      const resolved = new Set(Array.isArray(state.resolvedPendingIds) ? state.resolvedPendingIds : []);
       const existingIds = new Set(state.pendingCharacters.map(p => p.id));
       let added = 0;
       remotePending.forEach(item => {
-        if (item && item.id && !existingIds.has(item.id)) {
+        if (item && item.id && !existingIds.has(item.id) && !resolved.has(item.id)) {
           state.pendingCharacters.unshift(item);
           existingIds.add(item.id);
           added++;
@@ -2269,148 +2405,30 @@
     }
 
     async function submitPendingToServer(pendingItem) {
-      const url = normalizeCloudUrl(getActiveCloudUrl());
-      if (!url) return false;
-      try {
-        if (isGasUrl(url)) {
-          await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action: 'submit_pending', item: pendingItem })
-          });
-          return true;
-        } else {
-          // Firebase: push straight to /pendingCharacters/<id>.json
-          const fbBase = url.replace(/\/hazan_campaign_state_v7\.json$/i, '');
-          await fetch(fbBase + '/hazan_pending/' + encodeURIComponent(pendingItem.id) + '.json', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(pendingItem)
-          });
-          return true;
+      if (pendingItem && pendingItem.id) {
+        if (!Array.isArray(state.pendingCharacters)) state.pendingCharacters = [];
+        if (!state.pendingCharacters.some(p => p.id === pendingItem.id)) {
+          state.pendingCharacters.unshift(pendingItem);
         }
-      } catch (e) {
-        return false;
       }
+      if (typeof pushToSupabase === 'function') {
+        return await pushToSupabase(true);
+      }
+      return false;
     }
 
-    let _cloudPushTimer = null;
     function scheduleCloudPush() {
-      const auto = localStorage.getItem(CLOUD_AUTO_KEY) === '1' || Boolean(DEFAULT_CLOUD_SERVER_URL);
-      const url = normalizeCloudUrl(getActiveCloudUrl());
-      if (!auto || !url) return;
-      if (_cloudPushTimer) clearTimeout(_cloudPushTimer);
-      _cloudPushTimer = setTimeout(() => { pushStateToCloud(true); }, 1400);
+      if (typeof scheduleSupabaseSave === 'function') scheduleSupabaseSave();
     }
 
     async function pushStateToCloud(silent = false) {
-      const url = normalizeCloudUrl(getActiveCloudUrl());
-      if (!url) { if (!silent) showToast('Önce geçerli bir Sunucu / Firebase URL gir.'); return false; }
-      try {
-        state._lastUpdatedAt = Date.now();
-        let res;
-        if (isGasUrl(url)) {
-          res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action: 'save_state', state: getSafePublicState(state) })
-          });
-        } else {
-          res = await fetch(url, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(state)
-          });
-        }
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        window._hazanCloudStatus = (isGasUrl(url) ? 'Google Sheets Bağlı' : 'Firebase Bağlı') + ' • ' + new Date().toLocaleTimeString('tr-TR');
-        if (!silent) showToast('Tüm veriler sunucuya kaydedildi.');
-        updateCloudBadge();
-        return true;
-      } catch (e) {
-        window._hazanCloudStatus = 'Hata: Sunucuya yazılamadı (' + (e.message || 'bağlantı') + ')';
-        if (!silent) showToast('Sunucu kayıt hatası: URL veya dağıtım izinlerini kontrol et.');
-        updateCloudBadge();
-        return false;
-      }
+      if (typeof pushToSupabase === 'function') return await pushToSupabase(silent);
+      return false;
     }
 
     async function pullStateFromCloud(silent = false) {
-      const url = normalizeCloudUrl(getActiveCloudUrl());
-      if (!url) { if (!silent) showToast('Önce geçerli bir Sunucu / Firebase URL gir.'); return false; }
-      try {
-        if (isGasUrl(url)) {
-          const sep = url.includes('?') ? '&' : '?';
-          const res = await fetch(url + sep + 'action=get&t=' + Date.now(), { cache: 'no-store' });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          const data = await res.json();
-          const remote = data && data.state ? data.state : null;
-          let updated = false;
-          if (remote && Array.isArray(remote.characters) && Array.isArray(remote.factions)) {
-            const remoteTs = Number(remote._lastUpdatedAt || 0);
-            const localTs = Number(state._lastUpdatedAt || 0);
-            if (!silent || remoteTs > localTs) {
-              applyRemoteStateSafely(remote);
-              updated = true;
-            }
-          }
-          const addedPending = mergeRemotePending(data && data.pending ? data.pending : []);
-          if (updated || addedPending > 0) {
-            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
-            if (state.session && state.session.authenticated) {
-        saveLocalSession(state.session);
-        if (state.activeTab) saveLocalTab(state.activeTab);
-      }
-      saveToVaultIdb(state, false);
-            renderApp();
-            if (addedPending > 0) showToast(`🎉 ${addedPending} yeni karakter başvurusu sunucudan geldi!`);
-          }
-          window._hazanCloudStatus = 'Google Sheets Bağlı • ' + new Date().toLocaleTimeString('tr-TR');
-          if (!silent && !addedPending) showToast(updated ? 'Sunucudaki son kayıtlar yüklendi.' : 'Sunucu güncel.');
-          updateCloudBadge();
-          return true;
-        } else {
-          const res = await fetch(url + '?t=' + Date.now(), { cache: 'no-store' });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          const remote = await res.json();
-          if (!remote || !Array.isArray(remote.characters) || !Array.isArray(remote.factions)) {
-            if (!silent) showToast('Bulutta henüz kayıt yok. Önce "Buluta Gönder" ile yükle.');
-            return false;
-          }
-          const remoteTs = Number(remote._lastUpdatedAt || 0);
-          const localTs = Number(state._lastUpdatedAt || 0);
-          let changed = false;
-          if (!silent || remoteTs > localTs) {
-            applyRemoteStateSafely(remote);
-            changed = true;
-          }
-          // Check Firebase pending queue
-          try {
-            const fbBase = url.replace(/\/hazan_campaign_state_v7\.json$/i, '');
-            const pRes = await fetch(fbBase + '/hazan_pending.json?t=' + Date.now(), { cache: 'no-store' });
-            if (pRes.ok) {
-              const pObj = await pRes.json();
-              const arr = pObj ? Object.values(pObj) : [];
-              const added = mergeRemotePending(arr);
-              if (added > 0) { changed = true; showToast(`🎉 ${added} yeni karakter başvurusu geldi!`); }
-            }
-          } catch (_) {}
-          if (changed) {
-            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
-            saveToVaultIdb(state, false);
-            renderApp();
-          }
-          window._hazanCloudStatus = 'Firebase Bağlı • ' + new Date().toLocaleTimeString('tr-TR');
-          if (!silent) showToast('Buluttaki son kayıtlar yüklendi.');
-          updateCloudBadge();
-          return true;
-        }
-      } catch (e) {
-        window._hazanCloudStatus = 'Hata: Sunucu okunamadı';
-        if (!silent) showToast('Sunucu okuma hatası: URL veya internet bağlantısını kontrol et.');
-        updateCloudBadge();
-        return false;
-      }
+      if (typeof pullFromSupabase === 'function') return await pullFromSupabase(silent);
+      return false;
     }
 
     function updateCloudBadge() {
@@ -2574,7 +2592,9 @@
       const mySession = state.session ? { ...state.session } : { authenticated: false, role: null, charId: null };
       const myTab = state.activeTab || (mySession.role === 'dm' ? 'dm' : 'character');
       const mergedChars = mergeById(state.characters, remote.characters);
-      const mergedPending = mergeById(state.pendingCharacters, remote.pendingCharacters);
+      const _resolvedPend = new Set([...(Array.isArray(state.resolvedPendingIds) ? state.resolvedPendingIds : []), ...(Array.isArray(remote.resolvedPendingIds) ? remote.resolvedPendingIds : [])]);
+      state.resolvedPendingIds = [..._resolvedPend].slice(-200);
+      const mergedPending = mergeById(state.pendingCharacters, remote.pendingCharacters).filter(x => x && !_resolvedPend.has(x.id));
       const mergedFeed = mergeById(state.feedPosts, remote.feedPosts);
       const mergedOrders = mergeById(state.marketOrders, remote.marketOrders);
       const mergedLogs = mergeById(state.logs, remote.logs);
@@ -2588,7 +2608,7 @@
       } else if (mergedChars.length) {
         state.characters = mergeById(remote.characters, state.characters);
       }
-      state.pendingCharacters = mergedPending;
+      state.pendingCharacters = mergedPending.filter(x => x && !_resolvedPend.has(x.id));
       setTimeout(() => { if (typeof refreshLoginPlayerDropdown === 'function') refreshLoginPlayerDropdown(); }, 20);
       if (mergedFeed.length) state.feedPosts = mergedFeed;
       state.marketOrders = mergedOrders;
@@ -3390,6 +3410,7 @@
       const dm = isDm();
       const tabs = dm
         ? [
+            { id: 'session', label: 'Güncel Session', icon: 'layout-grid' },
             { id: 'dm', label: 'Çeteler & DM', icon: 'shield' },
             { id: 'character', label: 'Karakter Kâğıdı', icon: 'file-text' },
             { id: 'map', label: 'Harita', icon: 'map' },
@@ -3409,7 +3430,7 @@
             { id: 'logs', label: 'Oturum Logları', icon: 'scroll-text' }
           ];
 
-      if (!dm && state.activeTab === 'dm') state.activeTab = 'character';
+      if (!dm && (state.activeTab === 'dm' || state.activeTab === 'session')) state.activeTab = 'character';
 
       document.getElementById('desktopNav').innerHTML = tabs.map(t => `
         <button data-tab="${t.id}" class="nav-tab shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${state.activeTab === t.id ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'}">
@@ -3427,15 +3448,16 @@
       document.querySelectorAll('.nav-tab').forEach(btn => {
         btn.addEventListener('click', () => {
           const target = btn.dataset.tab;
-          if (target === 'dm' && !isDm()) return;
+          if ((target === 'dm' || target === 'session') && !isDm()) return;
           state.activeTab = target;
           saveLocalTab(target);
           document.getElementById('mobileNav').classList.add('hidden');
-          saveState();
           renderApp();
         });
       });
 
+      const _sessEl = document.getElementById('tab-session');
+      if (_sessEl) _sessEl.classList.toggle('hidden', state.activeTab !== 'session' || !dm);
       document.getElementById('tab-dm').classList.toggle('hidden', state.activeTab !== 'dm' || !dm);
       document.getElementById('tab-character').classList.toggle('hidden', state.activeTab !== 'character');
       document.getElementById('tab-gallery').classList.toggle('hidden', state.activeTab !== 'gallery');
@@ -3447,12 +3469,71 @@
       document.getElementById('tab-rules').classList.toggle('hidden', state.activeTab !== 'rules');
     }
 
+    function getActiveSession() {
+      if (state.activeSession && typeof state.activeSession === 'object' && state.activeSession.isOpen) {
+        return state.activeSession;
+      }
+      return null;
+    }
+
+    function ensureSessionCharIds() {
+      if (!Array.isArray(state.activeSessionCharIds)) state.activeSessionCharIds = [];
+      state.activeSessionCharIds = [...new Set(state.activeSessionCharIds.filter(id => state.characters.some(ch => ch.id === id)))];
+      return state.activeSessionCharIds;
+    }
+
     function renderRoleBanner() {
       const dm = isDm();
-      document.getElementById('brandHeaderTitle').textContent = state.campaignTitle || 'HAZAN'; document.getElementById('headerSubtitle').textContent = `${state.factions.length} Grup • Oturum #${state.sessionNumber}`;
+      const act = getActiveSession();
+      const sIds = ensureSessionCharIds();
+      const myId = state.session?.charId || '';
+      const joined = !dm && act && myId && sIds.includes(myId);
+      document.getElementById('brandHeaderTitle').textContent = state.campaignTitle || 'HAZAN';
+      document.getElementById('headerSubtitle').textContent = act
+        ? `${state.factions.length} Grup • Session #${act.number}${act.title ? ' — ' + act.title : ''}`
+        : `${state.factions.length} Grup • Oturum #${state.sessionNumber}`;
+
       document.getElementById('roleBanner').innerHTML = dm
-        ? `<div class="flex items-center gap-2 text-zinc-200"><span class="w-1.5 h-1.5 rounded-full bg-white"></span><span><strong>Anlatıcı (DM) Modu</strong> — Çeteleri, karakter özetlerini ve ek puan haklarını buradan yönetebilirsin.</span></div><span class="text-zinc-500">Oturum #${state.sessionNumber}</span>`
-        : `<div class="flex items-center gap-2 text-zinc-200"><span class="w-1.5 h-1.5 rounded-full bg-zinc-400"></span><span><strong>Oyuncu Modu:</strong> ${escapeHtml(getCurrentAuthorLabel())} — Yalnızca kendi karakter kâğıdını düzenleyebilirsin.</span></div><span class="text-zinc-500">Ek puan hakkı DM onaylıdır.</span>`;
+        ? `<div class="flex items-center gap-2 text-zinc-200"><span class="w-1.5 h-1.5 rounded-full ${act ? 'bg-emerald-400' : 'bg-zinc-500'}"></span><span><strong>Anlatıcı (DM) Modu</strong> — Çeteleri, karakter özetlerini ve ek puan haklarını buradan yönetebilirsin.</span></div>
+           <div class="flex items-center gap-2">
+             <button type="button" id="bannerGoSessionBtn" class="px-2.5 py-1 rounded-lg ${act ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-500/50 text-emerald-300' : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-300'} border font-extrabold text-[11px] flex items-center gap-1.5 transition">
+               <span class="w-1.5 h-1.5 rounded-full ${act ? 'bg-emerald-400' : 'bg-zinc-500'}"></span>
+               ${act ? `Session #${act.number} (${sIds.length})` : 'Session Başlat'}
+             </button>
+           </div>`
+        : `<div class="flex items-center gap-2 text-zinc-200"><span class="w-1.5 h-1.5 rounded-full ${joined ? 'bg-emerald-400' : 'bg-zinc-400'}"></span><span><strong>Oyuncu Modu:</strong> ${escapeHtml(getCurrentAuthorLabel())} — Yalnızca kendi karakter kâğıdını düzenleyebilirsin.</span></div>
+           <div class="flex items-center gap-2">
+             ${!act
+               ? `<span class="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-500 text-[11px] font-semibold">Aktif session yok</span>`
+               : (joined
+                 ? `<span class="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-extrabold text-[11px]">✓ Session #${act.number}'desin</span>
+                    <button type="button" id="toggleJoinSessionBtn" class="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-rose-950 border border-zinc-700 hover:border-rose-700 text-zinc-300 hover:text-rose-200 text-[11px] font-bold transition">Ayrıl</button>`
+                 : `<button type="button" id="toggleJoinSessionBtn" class="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-[11px] font-extrabold transition shadow">Session #${act.number}'e Katıl${act.title ? ': ' + escapeHtml(act.title) : ''}</button>`)}
+           </div>`;
+
+      const goBtn = document.getElementById('bannerGoSessionBtn');
+      if (goBtn) goBtn.addEventListener('click', () => {
+        state.activeTab = 'session';
+        saveLocalTab('session');
+        saveState();
+        renderApp();
+      });
+      const joinBtn = document.getElementById('toggleJoinSessionBtn');
+      if (joinBtn && myId && act) joinBtn.addEventListener('click', () => {
+        const list = ensureSessionCharIds();
+        const ch = state.characters.find(x => x.id === myId);
+        const nowJoined = !list.includes(myId);
+        if (nowJoined) list.push(myId);
+        else state.activeSessionCharIds = list.filter(id => id !== myId);
+        if (window._hazanLogLiveActivity && ch) {
+          window._hazanLogLiveActivity(ch.name, nowJoined ? `Session #${act.number}'e katıldı!` : `Session #${act.number}'den ayrıldı.`);
+        }
+        saveState();
+        if (typeof pushToSupabase === 'function') try { pushToSupabase(true); } catch (_) {}
+        renderRoleBanner();
+        if (isDm()) renderSessionTab();
+        showToast(nowJoined ? `Session #${act.number}'e katıldın!` : "Session'dan ayrıldın.");
+      });
     }
 
     function renderFooterControls() {
@@ -3829,6 +3910,29 @@
         </div>` : '';
 
       container.innerHTML = `
+        ${(() => {
+          const restReqs = state.characters.filter(ch => ch.recovery && ch.recovery.pendingRest);
+          if (!restReqs.length) return '';
+          return `
+          <div class="mono-card rounded-2xl p-4 border-amber-500/50 space-y-2.5">
+            <div class="flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded-full bg-amber-400 text-black text-xs font-extrabold tabular-nums">${restReqs.length}</span>
+              <h2 class="text-sm font-extrabold uppercase tracking-wider text-amber-300">Bekleyen Dinlenme Talepleri</h2>
+            </div>
+            <div class="space-y-2">
+              ${restReqs.map(ch => {
+                const rt = ch.recovery.pendingRest.type;
+                return `<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800">
+                  <div class="text-xs font-bold text-white">${escapeHtml(ch.name)} <span class="text-zinc-400 font-normal">(${ch.hp}/${getMaxHp(ch)} HP)</span> — <span class="${rt === 'long' ? 'text-sky-300' : 'text-emerald-300'}">${rt === 'long' ? 'Uzun Dinlenme (D20)' : 'Kısa Dinlenme (D6+DAY)'}</span></div>
+                  <div class="flex gap-1.5">
+                    <button type="button" data-dm-approve-rest="${ch.id}" class="px-3 py-1 rounded-lg ${rt === 'long' ? 'bg-sky-500 hover:bg-sky-400' : 'bg-emerald-500 hover:bg-emerald-400'} text-black text-[11px] font-extrabold">Zar At &amp; Ver</button>
+                    <button type="button" data-dm-reject-rest="${ch.id}" class="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-[11px] font-bold">Reddet</button>
+                  </div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>`;
+        })()}
         ${pendingSectionHtml}
 
         ${(() => {
@@ -4079,6 +4183,8 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
         const p = state.pendingCharacters.find(x => x.id === btn.dataset.pendReject);
         if (!p) return;
         openConfirm('Başvuruyu Reddet', `"${p.name}" başvurusu silinecek.`, () => {
+          if (!Array.isArray(state.resolvedPendingIds)) state.resolvedPendingIds = [];
+          if (!state.resolvedPendingIds.includes(p.id)) state.resolvedPendingIds.push(p.id);
           state.pendingCharacters = state.pendingCharacters.filter(x => x.id !== p.id);
           saveState(); renderDmTab(); lucide.createIcons(); showToast('Başvuru silindi.');
         });
@@ -4118,6 +4224,8 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
         };
 
         state.characters.push(approvedChar);
+        if (!Array.isArray(state.resolvedPendingIds)) state.resolvedPendingIds = [];
+        if (!state.resolvedPendingIds.includes(pid)) state.resolvedPendingIds.push(pid);
         state.pendingCharacters = state.pendingCharacters.filter(x => x.id !== pid);
         state.activeFactionId = assignedFac;
         state.logs.unshift({
@@ -4137,6 +4245,21 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
         showToast(`${approvedChar.name} onaylandı! Giriş No: ${assignedPin}`);
       }));
 
+      container.querySelectorAll('[data-dm-approve-rest]').forEach(btn => btn.addEventListener('click', () => {
+        const ch = state.characters.find(x => x.id === btn.dataset.dmApproveRest);
+        if (!ch || !ch.recovery?.pendingRest) return;
+        if (ch.recovery.pendingRest.type === 'long') performLongRest(ch);
+        else performShortRest(ch, true);
+        if (typeof renderSessionTab === 'function') renderSessionTab();
+      renderDmTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-dm-reject-rest]').forEach(btn => btn.addEventListener('click', () => {
+        const ch = state.characters.find(x => x.id === btn.dataset.dmRejectRest);
+        if (!ch) return;
+        ensureRecoveryState(ch).pendingRest = null;
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `${ch.name} dinlenme talebi reddedildi.`);
+        saveState(); renderDmTab(); lucide.createIcons(); showToast('Talep reddedildi.');
+      }));
       container.querySelectorAll('[data-faction-tab]').forEach(btn => {
         btn.addEventListener('click', () => {
           state.activeFactionId = btn.dataset.factionTab;
@@ -4897,14 +5020,18 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
               <div class="w-full h-3 rounded-lg bg-zinc-950 border border-zinc-800 overflow-hidden p-0.5">
                 <div class="h-full rounded ${c.hp <= Math.ceil(maxHp * 0.3) ? 'bg-rose-500' : 'bg-emerald-400'} transition-all duration-200" style="width:${Math.max(0, Math.min(100, Math.round((c.hp / Math.max(1, maxHp)) * 100)))}%"></div>
               </div>
+              ${dm ? `
               <div class="flex flex-wrap gap-1.5 pt-0.5">
-                <button type="button" data-hp-delta="-5" class="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-zinc-200">−5</button>
-                <button type="button" data-hp-delta="-1" class="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-zinc-200">−1</button>
-                <button type="button" data-hp-delta="1" class="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-zinc-200">+1</button>
-                <button type="button" data-hp-delta="5" class="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-zinc-200">+5</button>
-                <button type="button" id="hpFullBtn" class="ml-auto px-2.5 py-1 rounded-lg bg-white hover:bg-zinc-200 text-black text-[11px] font-bold">Fullle</button>
-              </div>
-              ${c.hp === 0 ? `<div class="text-[11px] text-rose-200 bg-rose-950/60 border border-rose-800 rounded-lg px-3 py-1">Can 0 oldu — karakter yere düştü; ölüp ölmediğine sahne karar verir.</div>` : ''}
+                <button type="button" data-hp-delta="-5" class="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-rose-300">−5</button>
+                <button type="button" data-hp-delta="-1" class="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-rose-300">−1</button>
+                <button type="button" data-hp-delta="1" class="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-emerald-300">+1</button>
+                <button type="button" data-hp-delta="5" class="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-emerald-300">+5</button>
+                <button type="button" id="hpFullBtn" class="ml-auto px-2.5 py-1 rounded-lg bg-white hover:bg-zinc-200 text-black text-[11px] font-bold">Fullle (DM)</button>
+              </div>` : `
+              <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <button type="button" data-hp-delta="-1" class="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-rose-950 border border-zinc-800 text-[11px] font-bold text-rose-300">−1 Hasar</button>
+                <span class="text-[10px] text-zinc-400">Can yenilemek için aşağıdan <strong>Dinlenme</strong> iste (DM onaylar).</span>
+              </div>`}
             </div>
             <div class="md:pl-4 md:border-l border-zinc-800 space-y-2">
               <div class="flex items-center justify-between text-xs">
@@ -4915,6 +5042,97 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
               <p class="text-[11px] text-zinc-500">${c.attention >= 3 ? '⚠ Dikkat 3 oldu — polis sahneye gelir!' : 'Sahnede 3’e ulaşınca polis gelir.'}</p>
             </div>
           </div>
+
+          <!-- ★ DİNLENME, ÖLÜM EŞİĞİ, YORGUNLUK & KARARLILIK -->
+          ${(() => {
+            const rec = ensureRecoveryState(c);
+            const ds = rec.deathSaves || { successes: 0, failures: 0, stabilized: false, dead: false };
+            const exh = EXHAUSTION_LEVELS[rec.exhaustion] || EXHAUSTION_LEVELS[0];
+            const showDeath = c.hp <= 0 || ds.successes > 0 || ds.failures > 0 || ds.dead || ds.stabilized;
+            return `
+            <div class="mt-4 pt-4 border-t border-zinc-800/80 space-y-3">
+              <!-- Kısa & Uzun Dinlenme -->
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div class="rounded-xl bg-zinc-950/90 border border-zinc-800 p-3 space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-extrabold text-white flex items-center gap-1.5"><i data-lucide="coffee" class="w-3.5 h-3.5 text-emerald-400"></i> Kısa Dinlenme</span>
+                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-emerald-300 tabular-nums">Hak: ${rec.shortRestsLeft}/${rec.shortRestsMax}</span>
+                  </div>
+                  <p class="text-[10px] text-zinc-400 leading-relaxed">Nefeslenme, sargı, su (15–60 dk). <strong>D6 + DAY</strong> kadar can yeniler.</p>
+                  ${rec.pendingRest?.type === 'short' ? `<div class="text-[10px] font-bold text-amber-300 bg-amber-950/50 border border-amber-700/60 rounded-lg px-2 py-1">⏳ DM onayı bekleniyor...</div>` : ''}
+                  <div class="flex gap-1.5">
+                    ${dm
+                      ? `<button type="button" id="dmGiveShortRestBtn" class="flex-1 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-[11px] font-extrabold">Kısa Dinlenme Ver (D6)</button>`
+                      : `<button type="button" id="reqShortRestBtn" class="flex-1 py-1.5 rounded-lg bg-emerald-950 hover:bg-emerald-900 border border-emerald-700 text-emerald-200 text-[11px] font-bold" ${rec.pendingRest?.type === 'short' || rec.shortRestsLeft <= 0 ? 'disabled style="opacity:.5"' : ''}>Kısa Dinlenme İste</button>`}
+                  </div>
+                </div>
+
+                <div class="rounded-xl bg-zinc-950/90 border border-zinc-800 p-3 space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-extrabold text-white flex items-center gap-1.5"><i data-lucide="moon" class="w-3.5 h-3.5 text-sky-400"></i> Uzun Dinlenme</span>
+                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-sky-300">D20 Uyku Zarı</span>
+                  </div>
+                  <p class="text-[10px] text-zinc-400 leading-relaxed">Tam gece uykusu. <strong>1–5:</strong> D6+DAY • <strong>6–14:</strong> %50 • <strong>15–19:</strong> %75 • <strong>20:</strong> Full! Kısa hakları sıfırlar, yorgunluğu −1 düşürür.</p>
+                  ${rec.pendingRest?.type === 'long' ? `<div class="text-[10px] font-bold text-amber-300 bg-amber-950/50 border border-amber-700/60 rounded-lg px-2 py-1">⏳ DM onayı bekleniyor...</div>` : ''}
+                  <div class="flex gap-1.5">
+                    ${dm
+                      ? `<button type="button" id="dmGiveLongRestBtn" class="flex-1 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-black text-[11px] font-extrabold">Uzun Dinlenme Ver (D20)</button>`
+                      : `<button type="button" id="reqLongRestBtn" class="flex-1 py-1.5 rounded-lg bg-sky-950 hover:bg-sky-900 border border-sky-700 text-sky-200 text-[11px] font-bold" ${rec.pendingRest?.type === 'long' ? 'disabled style="opacity:.5"' : ''}>Uzun Dinlenme İste</button>`}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Ölüm Eşiği (Death Saves) -->
+              ${showDeath ? `
+              <div class="rounded-xl bg-rose-950/40 border border-rose-700/70 p-3 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="text-xs font-extrabold text-rose-200 flex items-center gap-1.5"><i data-lucide="skull" class="w-4 h-4 text-rose-400"></i> Ölüm Eşiği (Can Çekişme — 0 HP)</div>
+                  <span class="text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${ds.dead ? 'bg-rose-600 text-white' : (ds.stabilized ? 'bg-emerald-600 text-white' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40')}">
+                    ${ds.dead ? 'ÖLDÜ' : (ds.stabilized ? 'STABİL (YAŞIYOR)' : 'CAN ÇEKİŞİYOR')}
+                  </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-4 text-[11px]">
+                  <div class="flex items-center gap-1.5"><span class="text-emerald-300 font-bold">Başarı:</span> ${[1,2,3].map(n => `<span class="w-3.5 h-3.5 rounded-full border ${n <= ds.successes ? 'bg-emerald-400 border-emerald-300' : 'bg-zinc-900 border-zinc-700'} inline-block"></span>`).join('')}</div>
+                  <div class="flex items-center gap-1.5"><span class="text-rose-300 font-bold">Başarısızlık:</span> ${[1,2,3].map(n => `<span class="w-3.5 h-3.5 rounded-full border ${n <= ds.failures ? 'bg-rose-500 border-rose-400' : 'bg-zinc-900 border-zinc-700'} inline-block"></span>`).join('')}</div>
+                </div>
+                <div class="text-[10px] text-rose-100/80"><strong>D20 Kuralı:</strong> 1 = 2 başarısızlık • 2–9 = 1 başarısızlık • 10–19 = 1 başarı • <strong>20 = 1 HP ile ayağa kalkar!</strong></div>
+                <div class="flex flex-wrap gap-1.5">
+                  ${!ds.dead && !ds.stabilized ? `<button type="button" id="rollDeathSaveBtn" class="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-black text-[11px] font-black">Ölüm Eşiği Zarı At (D20)</button>` : ''}
+                  ${dm ? `
+                    <button type="button" id="dmStabilizeBtn" class="px-2.5 py-1.5 rounded-lg bg-emerald-950 hover:bg-emerald-900 border border-emerald-700 text-emerald-200 text-[11px] font-bold">Stabilize Et</button>
+                    <button type="button" id="dmRevive1HpBtn" class="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-white text-[11px] font-bold">1 HP Kaldır</button>
+                    <button type="button" id="dmResetDsBtn" class="px-2.5 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-[11px] font-bold">Sıfırla</button>
+                  ` : ''}
+                </div>
+              </div>` : ''}
+
+              <!-- Yorgunluk & Kararlılık (Inspiration) -->
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div class="rounded-xl bg-zinc-950/90 border border-zinc-800 p-3 flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-[11px] font-extrabold text-white">Yorgunluk: <span class="${rec.exhaustion >= 3 ? 'text-rose-400' : (rec.exhaustion > 0 ? 'text-amber-300' : 'text-emerald-400')}">${rec.exhaustion} / 6 — ${exh.label}</span></div>
+                    <div class="text-[10px] text-zinc-400 truncate">${exh.desc}</div>
+                  </div>
+                  ${dm ? `<div class="flex items-center gap-1 shrink-0">
+                    <button type="button" id="dmExhMinus" class="w-6 h-6 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold text-white">−</button>
+                    <button type="button" id="dmExhPlus" class="w-6 h-6 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold text-white">+</button>
+                  </div>` : ''}
+                </div>
+
+                <div class="rounded-xl bg-zinc-950/90 border border-zinc-800 p-3 flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-[11px] font-extrabold text-white flex items-center gap-1.5"><i data-lucide="zap" class="w-3.5 h-3.5 ${rec.inspiration ? 'text-amber-400' : 'text-zinc-500'}"></i> Kararlılık (Avantaj): <span class="${rec.inspiration ? 'text-amber-300' : 'text-zinc-500'}">${rec.inspiration ? 'AKTİF' : 'Yok'}</span></div>
+                    <div class="text-[10px] text-zinc-400">İyi rol yapma ödülü — bir D20 zarında 2 atıp büyüğünü al.</div>
+                  </div>
+                  <div class="shrink-0">
+                    ${dm
+                      ? `<button type="button" id="dmToggleInspBtn" class="px-2.5 py-1 rounded-lg ${rec.inspiration ? 'bg-zinc-800 text-zinc-300 border-zinc-700' : 'bg-amber-500 text-black border-amber-400'} border text-[10px] font-extrabold">${rec.inspiration ? 'Geri Al' : 'Ver'}</button>`
+                      : (rec.inspiration ? `<button type="button" id="useInspBtn" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-[10px] font-extrabold">Harca</button>` : '')}
+                  </div>
+                </div>
+              </div>
+            </div>`;
+          })()}
         </div>
 
         <!-- ★ SİLAH ÇANTASI -->
@@ -5501,8 +5719,8 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
                   <div class="h-full rounded-full ${hpBarColor} transition-all duration-200" style="width:${hpPct}%"></div>
                 </div>
                 <div class="flex items-center justify-between gap-1.5 pt-1">
-                  <button type="button" data-hp-delta="-1" class="flex-1 py-1 rounded-lg bg-zinc-900 hover:bg-rose-950 border border-zinc-800 hover:border-rose-700 text-[11px] font-bold text-rose-300">−1</button>
-                  <button type="button" data-hp-delta="1" class="flex-1 py-1 rounded-lg bg-zinc-900 hover:bg-emerald-950 border border-zinc-800 hover:border-emerald-700 text-[11px] font-bold text-emerald-300">+1</button>
+                  <button type="button" data-hp-delta="-1" class="flex-1 py-1 rounded-lg bg-zinc-900 hover:bg-rose-950 border border-zinc-800 hover:border-rose-700 text-[11px] font-bold text-rose-300">−1 Hasar</button>
+                  ${dm ? `<button type="button" data-hp-delta="1" class="flex-1 py-1 rounded-lg bg-zinc-900 hover:bg-emerald-950 border border-zinc-800 hover:border-emerald-700 text-[11px] font-bold text-emerald-300">+1 (DM)</button>` : ''}
                 </div>
               </div>
 
@@ -5787,13 +6005,111 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
 
       // --- HP / Dikkat / Armor / Weapons / Gear / Motor / Koz ---
       container.querySelectorAll('[data-hp-delta]').forEach(btn => btn.addEventListener('click', () => {
+        const delta = Number(btn.dataset.hpDelta);
+        if (delta > 0 && !isDm()) {
+          showToast('Kendine can veremezsin — Dinlenme talep et, DM onaylasın.');
+          return;
+        }
         ensureCharGear(c);
-        c.hp = Math.max(0, Math.min(getMaxHp(c), c.hp + Number(btn.dataset.hpDelta)));
+        ensureRecoveryState(c);
+        c.hp = Math.max(0, Math.min(getMaxHp(c), c.hp + delta));
+        if (c.hp === 0 && window._hazanLogLiveActivity) {
+          window._hazanLogLiveActivity(c.name, '0 HP oldu — Ölüm Eşiğine girdi!');
+        }
         saveState(); renderCharacterTab(); lucide.createIcons();
       }));
       const hpFullBtn = document.getElementById('hpFullBtn');
       if (hpFullBtn) hpFullBtn.addEventListener('click', () => {
-        c.hp = getMaxHp(c); saveState(); renderCharacterTab(); lucide.createIcons(); showToast('Can tamamen dolduruldu.');
+        if (!isDm()) return;
+        c.hp = getMaxHp(c);
+        const rec = ensureRecoveryState(c);
+        rec.deathSaves = { successes: 0, failures: 0, stabilized: false, dead: false };
+        saveState(); renderCharacterTab(); lucide.createIcons(); showToast('Can tamamen dolduruldu.');
+      });
+
+      // Recovery & Survival handlers
+      const reqShortBtn = document.getElementById('reqShortRestBtn');
+      if (reqShortBtn) reqShortBtn.addEventListener('click', () => {
+        const rec = ensureRecoveryState(c);
+        if (rec.shortRestsLeft <= 0) { showToast('Kısa dinlenme hakkın kalmadı.'); return; }
+        rec.pendingRest = { type: 'short', requestedAt: Date.now() };
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity(c.name, 'Kısa Dinlenme talep etti!');
+        saveState();
+        if (typeof pushToSupabase === 'function') try { pushToSupabase(true); } catch (_) {}
+        renderCharacterTab(); lucide.createIcons();
+        showToast('Kısa dinlenme talebi DM’e gönderildi.');
+      });
+      const reqLongBtn = document.getElementById('reqLongRestBtn');
+      if (reqLongBtn) reqLongBtn.addEventListener('click', () => {
+        const rec = ensureRecoveryState(c);
+        rec.pendingRest = { type: 'long', requestedAt: Date.now() };
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity(c.name, 'Uzun Dinlenme talep etti!');
+        saveState();
+        if (typeof pushToSupabase === 'function') try { pushToSupabase(true); } catch (_) {}
+        renderCharacterTab(); lucide.createIcons();
+        showToast('Uzun dinlenme talebi DM’e gönderildi.');
+      });
+      const dmGiveShortBtn = document.getElementById('dmGiveShortRestBtn');
+      if (dmGiveShortBtn) dmGiveShortBtn.addEventListener('click', () => {
+        performShortRest(c, true); renderCharacterTab(); lucide.createIcons();
+      });
+      const dmGiveLongBtn = document.getElementById('dmGiveLongRestBtn');
+      if (dmGiveLongBtn) dmGiveLongBtn.addEventListener('click', () => {
+        performLongRest(c); renderCharacterTab(); lucide.createIcons();
+      });
+      const rollDsBtn = document.getElementById('rollDeathSaveBtn');
+      if (rollDsBtn) rollDsBtn.addEventListener('click', () => {
+        rollDeathSave(c); renderCharacterTab(); lucide.createIcons();
+      });
+      const dmStabBtn = document.getElementById('dmStabilizeBtn');
+      if (dmStabBtn) dmStabBtn.addEventListener('click', () => {
+        const rec = ensureRecoveryState(c);
+        rec.deathSaves.stabilized = true; rec.deathSaves.dead = false;
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `${c.name} stabilize edildi.`);
+        saveState(); renderCharacterTab(); lucide.createIcons(); showToast(`${c.name} stabil.`);
+      });
+      const dmReviveBtn = document.getElementById('dmRevive1HpBtn');
+      if (dmReviveBtn) dmReviveBtn.addEventListener('click', () => {
+        c.hp = 1;
+        const rec = ensureRecoveryState(c);
+        rec.deathSaves = { successes: 0, failures: 0, stabilized: false, dead: false };
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `${c.name} 1 HP ile ayağa kaldırıldı.`);
+        saveState(); renderCharacterTab(); lucide.createIcons(); showToast(`${c.name} 1 HP ile ayağa kalktı.`);
+      });
+      const dmResetDsBtn = document.getElementById('dmResetDsBtn');
+      if (dmResetDsBtn) dmResetDsBtn.addEventListener('click', () => {
+        const rec = ensureRecoveryState(c);
+        rec.deathSaves = { successes: 0, failures: 0, stabilized: false, dead: false };
+        saveState(); renderCharacterTab(); lucide.createIcons(); showToast('Ölüm eşiği sıfırlandı.');
+      });
+      const dmExhMinus = document.getElementById('dmExhMinus');
+      if (dmExhMinus) dmExhMinus.addEventListener('click', () => {
+        const rec = ensureRecoveryState(c);
+        rec.exhaustion = Math.max(0, rec.exhaustion - 1);
+        saveState(); renderCharacterTab(); lucide.createIcons();
+      });
+      const dmExhPlus = document.getElementById('dmExhPlus');
+      if (dmExhPlus) dmExhPlus.addEventListener('click', () => {
+        const rec = ensureRecoveryState(c);
+        rec.exhaustion = Math.min(6, rec.exhaustion + 1);
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `${c.name} yorgunluk seviyesi ${rec.exhaustion}/6 oldu`);
+        saveState(); renderCharacterTab(); lucide.createIcons();
+      });
+      const dmToggleInspBtn = document.getElementById('dmToggleInspBtn');
+      if (dmToggleInspBtn) dmToggleInspBtn.addEventListener('click', () => {
+        const rec = ensureRecoveryState(c);
+        rec.inspiration = !rec.inspiration;
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `${c.name} karakterine Kararlılık ${rec.inspiration ? 'verildi' : 'geri alındı'}.`);
+        saveState(); renderCharacterTab(); lucide.createIcons();
+      });
+      const useInspBtn = document.getElementById('useInspBtn');
+      if (useInspBtn) useInspBtn.addEventListener('click', () => {
+        const rec = ensureRecoveryState(c);
+        if (!rec.inspiration) return;
+        rec.inspiration = false;
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity(c.name, 'Kararlılık (Avantaj) harcadı!');
+        saveState(); renderCharacterTab(); lucide.createIcons();
+        showToast('Kararlılık harcandı — sıradaki D20 zarında Avantaj (2 zar at, yükseğini al)!');
       });
       container.querySelectorAll('[data-att-set]').forEach(btn => btn.addEventListener('click', () => {
         const dot = Number(btn.dataset.dot);
@@ -8100,6 +8416,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
         state.logFilters.search = sInp.value;
         const pos = sInp.selectionStart;
         renderFeedTab();
+      if (typeof renderFeedTab === 'function' && state.activeTab === 'feed') renderFeedTab();
       renderLogsTab(); lucide.createIcons();
         const next = document.getElementById('logSearchInput'); next.focus(); next.setSelectionRange(pos, pos);
       });
@@ -8191,6 +8508,431 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
       const a = document.createElement('a'); a.href = url; const ds = new Date().toISOString().slice(0, 10); a.download = `hazan_yedek_${ds}.json`;
       document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
       showToast('Hazan yedeği indirildi.');
+    }
+
+
+    window._sessionCardTabs = window._sessionCardTabs || {};
+    function renderSessionTab() {
+      const container = document.getElementById('tab-session');
+      if (!container) return;
+      if (!isDm()) { container.innerHTML = ''; return; }
+
+      const act = getActiveSession();
+      if (!act) {
+        const nextNum = Number(state.sessionNumber) || 1;
+        container.innerHTML = `
+          <div class="max-w-xl mx-auto mono-card rounded-2xl p-6 space-y-4 border border-zinc-700/80">
+            <div class="space-y-1">
+              <h2 class="text-base font-black uppercase tracking-wider text-white flex items-center gap-2"><i data-lucide="play" class="w-4 h-4 text-emerald-400"></i> Yeni Session Başlat</h2>
+              <p class="text-xs text-zinc-400">Session'ı sen açmadan oyuncular katılamaz. Başlık ve açılış logunu girip başlattığında oyunculara <strong>“Session'a Katıl”</strong> butonu açılır; katılan herkes burada kutu kutu belirir.</p>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="space-y-1">
+                <label class="text-[11px] font-bold text-zinc-300">Session No</label>
+                <input id="newSessionNumInp" type="number" min="1" value="${nextNum}" class="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-sm font-bold text-white tabular-nums focus:outline-none focus:border-emerald-400" />
+              </div>
+              <div class="sm:col-span-2 space-y-1">
+                <label class="text-[11px] font-bold text-zinc-300">Session Başlığı</label>
+                <input id="newSessionTitleInp" type="text" placeholder="Örn: Karaköy'de Gece Baskını" class="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-400" />
+              </div>
+            </div>
+            <div class="space-y-1">
+              <label class="text-[11px] font-bold text-zinc-300">Session Açılış Logu / Notu</label>
+              <textarea id="newSessionNoteInp" rows="3" placeholder="Bu oturumda ne oluyor, nerede başlıyoruz? (İsteğe bağlı)" class="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-zinc-200 focus:outline-none focus:border-emerald-400"></textarea>
+            </div>
+            <button type="button" id="startNewSessionBtn" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-sm font-black transition flex items-center justify-center gap-2">
+              <i data-lucide="play" class="w-4 h-4"></i> Session'ı Başlat &amp; Oyunculara Aç
+            </button>
+          </div>
+        `;
+        const startBtn = document.getElementById('startNewSessionBtn');
+        if (startBtn) startBtn.addEventListener('click', () => {
+          const num = Math.max(1, Number(document.getElementById('newSessionNumInp').value) || 1);
+          const title = (document.getElementById('newSessionTitleInp').value || '').trim();
+          const note = (document.getElementById('newSessionNoteInp').value || '').trim();
+          state.sessionNumber = num;
+          state.activeSession = {
+            id: 'sess_' + Date.now(),
+            number: num,
+            title: title,
+            note: note,
+            startedAt: new Date().toISOString(),
+            isOpen: true
+          };
+          state.activeSessionCharIds = [];
+          if (!Array.isArray(state.logs)) state.logs = [];
+          state.logs.unshift({
+            id: 'log_' + Date.now(),
+            date: new Date().toLocaleDateString('tr-TR'),
+            title: `Session #${num}${title ? ' — ' + title : ''}`,
+            author: 'DM',
+            content: note || `Session #${num} başlatıldı.`,
+            sessionNumber: num
+          });
+          if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `Session #${num}${title ? ' (' + title + ')' : ''} başlatıldı!`);
+          saveState();
+          if (typeof pushToSupabase === 'function') try { pushToSupabase(true); } catch (_) {}
+          renderRoleBanner();
+          renderSessionTab();
+          renderLogsTab();
+          lucide.createIcons();
+          showToast(`Session #${num} açıldı — oyuncular artık katılabilir!`);
+        });
+        return;
+      }
+
+      const sIds = ensureSessionCharIds();
+      const joinedChars = sIds.map(id => state.characters.find(c => c.id === id)).filter(Boolean);
+      const unjoinedChars = state.characters.filter(c => !sIds.includes(c.id) && (!c.isNpc || c.id === 'char_admin_0001'));
+
+      const cardsHtml = joinedChars.length
+        ? joinedChars.map(c => {
+          ensureCharGear(c);
+          const rec = ensureRecoveryState(c);
+          const ds = rec.deathSaves || { successes: 0, failures: 0, stabilized: false, dead: false };
+          const maxHp = getMaxHp(c);
+          const hpPct = Math.max(0, Math.min(100, Math.round((c.hp / Math.max(1, maxHp)) * 100)));
+          const hpColor = hpPct >= 60 ? 'bg-emerald-400' : (hpPct >= 30 ? 'bg-amber-400' : 'bg-rose-500');
+          const primW = (c.weapons && c.weapons[0]) || null;
+          const primAType = primW ? getWeaponAmmoType(primW) : null;
+          const primAmmo = primAType ? (c.ammo?.[primAType] || { current: 0, max: 1, mags: 0 }) : null;
+          const ammoPct = primAmmo ? Math.max(0, Math.min(100, Math.round((primAmmo.current / Math.max(1, primAmmo.max)) * 100))) : 0;
+          const bikeAvg = Math.round(BIKE_PARTS.reduce((acc, bp) => acc + (Number(c.bikeParts?.[bp.id]) || 0), 0) / Math.max(1, BIKE_PARTS.length));
+          const activePane = window._sessionCardTabs[c.id] || 'vitals';
+          const exh = EXHAUSTION_LEVELS[rec.exhaustion] || EXHAUSTION_LEVELS[0];
+          const statusBadge = ds.dead
+            ? '<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black">ÖLDÜ</span>'
+            : (ds.stabilized
+              ? '<span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black">STABİL</span>'
+              : (c.hp <= 0
+                ? '<span class="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500 text-rose-300 text-[10px] font-black animate-pulse">CAN ÇEKİŞİYOR</span>'
+                : '<span class="px-2 py-0.5 rounded-full bg-emerald-950 border border-emerald-700/70 text-emerald-300 text-[10px] font-bold">AYAKTA</span>'));
+
+          // Tab pane contents
+          let paneHtml = '';
+          if (activePane === 'vitals') {
+            paneHtml = `
+              <div class="space-y-2.5">
+                <!-- Hızlı Can -->
+                <div class="flex flex-wrap gap-1.5">
+                  ${[-5, -1, 1, 5].map(d => `<button type="button" data-sc-hp="${c.id}::${d}" class="flex-1 min-w-[42px] py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-xs font-extrabold ${d < 0 ? 'text-rose-300' : 'text-emerald-300'}">${d > 0 ? '+' + d : d}</button>`).join('')}
+                  <button type="button" data-sc-hpfull="${c.id}" class="px-3 py-1.5 rounded-lg bg-white hover:bg-zinc-200 text-black text-xs font-extrabold">Full</button>
+                </div>
+
+                <!-- Hızlı Dinlenme & Dikkat -->
+                <div class="grid grid-cols-2 gap-1.5">
+                  <button type="button" data-sc-short="${c.id}" class="py-1.5 rounded-lg bg-emerald-950 hover:bg-emerald-900 border border-emerald-700 text-emerald-200 text-[11px] font-bold">Kısa Rest (D6) • ${rec.shortRestsLeft}/${rec.shortRestsMax}</button>
+                  <button type="button" data-sc-long="${c.id}" class="py-1.5 rounded-lg bg-sky-950 hover:bg-sky-900 border border-sky-700 text-sky-200 text-[11px] font-bold">Uzun Rest (D20)</button>
+                </div>
+
+                <!-- Death Save Kutusu (HER ZAMAN TEK TIK!) -->
+                <div class="rounded-xl ${c.hp <= 0 || ds.dead || ds.failures > 0 || ds.successes > 0 ? 'bg-rose-950/50 border-rose-700/80' : 'bg-zinc-950 border-zinc-800'} border p-2.5 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-3">
+                      <span class="font-bold text-rose-200">Death Save</span>
+                      <span class="flex items-center gap-1" title="Başarı">${[1,2,3].map(n => `<span class="w-2.5 h-2.5 rounded-full border ${n <= ds.successes ? 'bg-emerald-400 border-emerald-300' : 'bg-zinc-900 border-zinc-700'} inline-block"></span>`).join('')}</span>
+                      <span class="flex items-center gap-1" title="Başarısızlık">${[1,2,3].map(n => `<span class="w-2.5 h-2.5 rounded-full border ${n <= ds.failures ? 'bg-rose-500 border-rose-400' : 'bg-zinc-900 border-zinc-700'} inline-block"></span>`).join('')}</span>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    <button type="button" data-sc-dsroll="${c.id}" class="flex-1 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-black text-[11px] font-black">Death Save At (D20)</button>
+                    <button type="button" data-sc-dsstab="${c.id}" class="px-2.5 py-1.5 rounded-lg bg-emerald-950 hover:bg-emerald-900 border border-emerald-700 text-emerald-200 text-[10px] font-bold">Stabil</button>
+                    <button type="button" data-sc-ds1hp="${c.id}" class="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-white text-[10px] font-bold">1 HP</button>
+                    <button type="button" data-sc-dsrst="${c.id}" class="px-2 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-400 text-[10px] font-bold">Sıfırla</button>
+                  </div>
+                </div>
+
+                <!-- Yorgunluk, Dikkat, Kararlılık -->
+                <div class="grid grid-cols-3 gap-1.5 text-[10px]">
+                  <div class="rounded-lg bg-zinc-950 border border-zinc-800 p-2 flex flex-col gap-1">
+                    <span class="text-zinc-400 font-bold">Dikkat</span>
+                    <div class="flex items-center justify-between">
+                      <span class="font-black text-amber-300 tabular-nums">${c.attention}/3</span>
+                      <div class="flex gap-1">
+                        <button type="button" data-sc-att="${c.id}::-1" class="w-5 h-5 rounded bg-zinc-900 border border-zinc-700 font-bold text-white">−</button>
+                        <button type="button" data-sc-att="${c.id}::1" class="w-5 h-5 rounded bg-zinc-900 border border-zinc-700 font-bold text-white">+</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="rounded-lg bg-zinc-950 border border-zinc-800 p-2 flex flex-col gap-1">
+                    <span class="text-zinc-400 font-bold truncate" title="${exh.desc}">Yorgunluk</span>
+                    <div class="flex items-center justify-between">
+                      <span class="font-black text-white tabular-nums">${rec.exhaustion}/6</span>
+                      <div class="flex gap-1">
+                        <button type="button" data-sc-exh="${c.id}::-1" class="w-5 h-5 rounded bg-zinc-900 border border-zinc-700 font-bold text-white">−</button>
+                        <button type="button" data-sc-exh="${c.id}::1" class="w-5 h-5 rounded bg-zinc-900 border border-zinc-700 font-bold text-white">+</button>
+                      </div>
+                    </div>
+                  </div>
+                  <button type="button" data-sc-insp="${c.id}" class="rounded-lg border p-2 text-left flex flex-col justify-between transition ${rec.inspiration ? 'bg-amber-500/20 border-amber-400 text-amber-200' : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-600'}">
+                    <span class="font-bold">Kararlılık</span>
+                    <span class="font-black">${rec.inspiration ? 'AKTİF ✓' : 'Ver +'}</span>
+                  </button>
+                </div>
+              </div>`;
+          } else if (activePane === 'weapons') {
+            paneHtml = c.weapons.length
+              ? `<div class="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  ${c.weapons.map((w, idx) => {
+                    const aType = getWeaponAmmoType(w);
+                    const am = aType ? (c.ammo?.[aType] || { current: 0, max: 1, mags: 0 }) : null;
+                    const durPct = w.maxDur > 0 ? Math.max(0, Math.min(100, Math.round((w.dur / w.maxDur) * 100))) : 100;
+                    return `<div class="rounded-xl bg-zinc-950 border border-zinc-800 p-2.5 space-y-1.5">
+                      <div class="flex items-center justify-between gap-2 text-xs">
+                        <span class="font-extrabold text-white truncate">${escapeHtml(w.name)}</span>
+                        <span class="text-[10px] font-bold text-zinc-400 shrink-0">Hasar ${w.dmg} • Day ${durPct}%</span>
+                      </div>
+                      ${am ? `
+                        <div class="space-y-1">
+                          <div class="flex items-center justify-between text-[10px]">
+                            <span class="text-amber-300 font-bold tabular-nums">Mermi: ${am.current}/${am.max} (Yedek şarjör: ${am.mags})</span>
+                            <div class="flex gap-1">
+                              <button type="button" data-sc-ammo="${c.id}::${aType}::-1" class="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-rose-300 font-bold">−1</button>
+                              <button type="button" data-sc-ammo="${c.id}::${aType}::reload" class="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-200 font-bold">Şarjör</button>
+                            </div>
+                          </div>
+                          <div class="h-1.5 rounded-full bg-zinc-900 overflow-hidden"><div class="h-full bg-amber-400" style="width:${Math.round((am.current / Math.max(1, am.max)) * 100)}%"></div></div>
+                        </div>` : `<div class="text-[10px] text-zinc-500">Yakın dövüş / mermisiz</div>`}
+                      <div class="flex gap-1.5 pt-0.5">
+                        ${w.maxDur > 0 ? `<button type="button" data-sc-wdur="${c.id}::${idx}::-1" class="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10px] font-bold text-rose-300">−1 Day</button>
+                        <button type="button" data-sc-wdur="${c.id}::${idx}::fix" class="px-2 py-0.5 rounded bg-emerald-950 border border-emerald-700 text-[10px] font-bold text-emerald-300">Tamir (DM)</button>` : ''}
+                      </div>
+                    </div>`;
+                  }).join('')}
+                </div>`
+              : `<div class="text-xs text-zinc-500 text-center py-6 bg-zinc-950 rounded-xl border border-dashed border-zinc-800">Üstünde silah yok.</div>`;
+          } else if (activePane === 'wardrobe') {
+            paneHtml = `
+              <div class="grid grid-cols-2 gap-1.5 max-h-60 overflow-y-auto pr-1">
+                ${CLOTHING_SLOTS.map(slot => {
+                  const eqId = c.clothingSlots?.[slot.id] || '';
+                  const item = eqId ? WEARABLE_CATALOG.find(x => x.id === eqId) : null;
+                  const d = item ? c.wearableDurability?.[item.id] : null;
+                  return `<div class="rounded-lg bg-zinc-950 border border-zinc-800 p-2 space-y-1">
+                    <div class="text-[9px] uppercase font-bold text-zinc-500">${escapeHtml(slot.label)}</div>
+                    ${item ? `<div class="text-[11px] font-bold text-white truncate">${escapeHtml(item.name)}</div>
+                      ${d ? `<div class="text-[10px] text-emerald-300 tabular-nums">Day: ${d.current}/${d.max}</div>` : ''}`
+                      : `<div class="text-[10px] text-zinc-600 italic">Boş</div>`}
+                  </div>`;
+                }).join('')}
+              </div>`;
+          } else if (activePane === 'bike') {
+            paneHtml = `
+              <div class="space-y-2">
+                <div class="flex items-center justify-between text-xs">
+                  <span class="font-bold text-white truncate">${escapeHtml(c.bike || 'Motor tanımlı değil')}</span>
+                  <button type="button" data-sc-bikefix="${c.id}" class="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-[10px] font-extrabold shrink-0">%100 Tamir (DM)</button>
+                </div>
+                <div class="space-y-1.5">
+                  ${BIKE_PARTS.map(bp => {
+                    const val = Math.round(Number(c.bikeParts?.[bp.id]) ?? 100);
+                    const bc = val >= 65 ? 'bg-emerald-400' : (val >= 35 ? 'bg-amber-400' : 'bg-rose-500');
+                    return `<div class="space-y-0.5">
+                      <div class="flex justify-between text-[10px]"><span class="text-zinc-300 font-semibold">${escapeHtml(bp.label)}</span><span class="font-bold text-white tabular-nums">${val}%</span></div>
+                      <div class="h-1.5 rounded-full bg-zinc-900 overflow-hidden"><div class="h-full ${bc}" style="width:${val}%"></div></div>
+                    </div>`;
+                  }).join('')}
+                </div>
+              </div>`;
+          }
+
+          return `
+            <div class="mono-card rounded-2xl p-4 space-y-3 border ${c.hp <= 0 && !ds.dead ? 'border-rose-500/80' : (rec.pendingRest ? 'border-amber-400/80' : 'border-zinc-700/80')}">
+              <!-- Kimlik Başlığı -->
+              <div class="flex items-start justify-between gap-2">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <img src="${escapeHtml(c.avatar || getClubPhoto(state.factions.find(f => f.id === c.factionId)))}" alt="" class="w-11 h-11 rounded-xl object-cover border border-zinc-700 shrink-0" />
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <h3 class="text-sm font-black text-white truncate">${escapeHtml(c.name)}</h3>
+                      ${statusBadge}
+                    </div>
+                    <div class="text-[11px] text-zinc-400 truncate">${escapeHtml(getFactionName(c.factionId))} • <span class="text-emerald-400 font-bold tabular-nums">${formatTL(c.money)}</span></div>
+                    ${rec.pendingRest ? `<div class="text-[10px] font-bold text-amber-300 mt-0.5">⏳ ${rec.pendingRest.type === 'long' ? 'Uzun' : 'Kısa'} Dinlenme Talebi Var!</div>` : ''}
+                  </div>
+                </div>
+                <button type="button" data-sc-remove="${c.id}" class="text-zinc-500 hover:text-rose-400 text-lg leading-none px-1" title="Session'dan çıkar">×</button>
+              </div>
+
+              <!-- Üst Mini Durum Barları (Can, Silah/Mermi, Motor) -->
+              <div class="grid grid-cols-3 gap-2">
+                <div class="rounded-lg bg-zinc-950 border border-zinc-800 p-2 space-y-1">
+                  <div class="flex justify-between text-[10px]"><span class="text-zinc-400 font-bold">CAN</span><span class="font-black text-white tabular-nums">${c.hp}/${maxHp}</span></div>
+                  <div class="h-1.5 rounded-full bg-zinc-900 overflow-hidden"><div class="h-full ${hpColor}" style="width:${hpPct}%"></div></div>
+                </div>
+                <div class="rounded-lg bg-zinc-950 border border-zinc-800 p-2 space-y-1">
+                  <div class="flex justify-between text-[10px]"><span class="text-zinc-400 font-bold truncate">${primW ? 'MERMİ' : 'SİLAH'}</span><span class="font-black text-amber-300 tabular-nums">${primAmmo ? `${primAmmo.current}/${primAmmo.max}` : (primW ? 'Yakın' : 'Yok')}</span></div>
+                  <div class="h-1.5 rounded-full bg-zinc-900 overflow-hidden"><div class="h-full bg-amber-400" style="width:${primAmmo ? ammoPct : (primW ? 100 : 0)}%"></div></div>
+                </div>
+                <div class="rounded-lg bg-zinc-950 border border-zinc-800 p-2 space-y-1">
+                  <div class="flex justify-between text-[10px]"><span class="text-zinc-400 font-bold">MOTOR</span><span class="font-black text-teal-300 tabular-nums">${bikeAvg}%</span></div>
+                  <div class="h-1.5 rounded-full bg-zinc-900 overflow-hidden"><div class="h-full bg-teal-400" style="width:${bikeAvg}%"></div></div>
+                </div>
+              </div>
+
+              <!-- Kutu İçi Sekmeler (Sayfa Değiştirmeden!) -->
+              <div class="grid grid-cols-4 gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800">
+                ${[
+                  { id: 'vitals', label: 'Can & Zar' },
+                  { id: 'weapons', label: 'Silah' },
+                  { id: 'wardrobe', label: 'Gardırop' },
+                  { id: 'bike', label: 'Motor' }
+                ].map(tb => `<button type="button" data-sc-tab="${c.id}::${tb.id}" class="py-1 rounded-lg text-[10px] font-extrabold transition ${activePane === tb.id ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'}">${tb.label}</button>`).join('')}
+              </div>
+
+              <!-- Aktif Kutu İçeriği -->
+              <div>${paneHtml}</div>
+            </div>`;
+        }).join('')
+        : `<div class="mono-card rounded-2xl p-10 text-center space-y-2 border-dashed border-zinc-700 col-span-full">
+            <div class="text-sm font-extrabold text-white">Henüz Session'a Katılan Oyuncu Yok</div>
+            <p class="text-xs text-zinc-400">Oyuncular üstteki yeşil <strong>"Session'a Katıl"</strong> butonuna bastığında kimlik kutuları burada otomatik belirir. İstersen sağ üstten elle de ekleyebilirsin.</p>
+          </div>`;
+
+      container.innerHTML = `
+        <div class="mono-card rounded-2xl p-4 space-y-3 border border-emerald-500/40">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="px-2 py-0.5 rounded-full bg-emerald-500 text-black text-[10px] font-black uppercase">AÇIK</span>
+                <h2 class="text-base font-black uppercase tracking-wider text-white">Session #${act.number}${act.title ? ' — ' + escapeHtml(act.title) : ''}</h2>
+                <span class="text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 tabular-nums">${joinedChars.length} Oyuncu</span>
+              </div>
+              ${act.note ? `<p class="text-xs text-zinc-300 mt-1 leading-relaxed">${escapeHtml(act.note)}</p>` : `<p class="text-[11px] text-zinc-500 mt-0.5">Oyuncular katıldıkça aşağıda kutu kutu belirir.</p>`}
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              ${unjoinedChars.length ? `
+                <select id="sessionAddCharSel" class="bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
+                  ${unjoinedChars.map(u => `<option value="${u.id}">${escapeHtml(u.name)}</option>`).join('')}
+                </select>
+                <button type="button" id="sessionAddCharBtn" class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-extrabold">+ Ekle</button>` : ''}
+              <button type="button" id="endSessionBtn" class="px-3 py-1.5 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-700 text-rose-200 text-xs font-extrabold">Session'ı Bitir</button>
+            </div>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">${cardsHtml}</div>
+      `;
+
+      // Bind DM Session controls
+      const addBtn = document.getElementById('sessionAddCharBtn');
+      if (addBtn) addBtn.addEventListener('click', () => {
+        const sel = document.getElementById('sessionAddCharSel');
+        if (!sel || !sel.value) return;
+        const list = ensureSessionCharIds();
+        if (!list.includes(sel.value)) list.push(sel.value);
+        saveState(); renderRoleBanner(); renderSessionTab(); lucide.createIcons();
+      });
+      const endBtn = document.getElementById('endSessionBtn');
+      if (endBtn) endBtn.addEventListener('click', () => {
+        openConfirm(`Session #${act.number} Bitir`, 'Aktif session kapatılacak ve bir sonraki oturum numarası hazırlanacak. Karakter verileri silinmez.', () => {
+          const closedNum = act.number;
+          state.activeSession = null;
+          state.activeSessionCharIds = [];
+          state.sessionNumber = closedNum + 1;
+          if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `Session #${closedNum} tamamlandı ve kapatıldı.`);
+          saveState();
+          if (typeof pushToSupabase === 'function') try { pushToSupabase(true); } catch (_) {}
+          renderRoleBanner(); renderSessionTab(); lucide.createIcons();
+          showToast(`Session #${closedNum} kapatıldı.`);
+        });
+      });
+
+      container.querySelectorAll('[data-sc-remove]').forEach(btn => btn.addEventListener('click', () => {
+        state.activeSessionCharIds = ensureSessionCharIds().filter(id => id !== btn.dataset.scRemove);
+        saveState(); renderRoleBanner(); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-tab]').forEach(btn => btn.addEventListener('click', () => {
+        const [cid, tabId] = btn.dataset.scTab.split('::');
+        window._sessionCardTabs[cid] = tabId;
+        renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-hp]').forEach(btn => btn.addEventListener('click', () => {
+        const [cid, delta] = btn.dataset.scHp.split('::');
+        const c = state.characters.find(x => x.id === cid); if (!c) return;
+        ensureCharGear(c); ensureRecoveryState(c);
+        c.hp = Math.max(0, Math.min(getMaxHp(c), c.hp + Number(delta)));
+        saveState(); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-hpfull]').forEach(btn => btn.addEventListener('click', () => {
+        const c = state.characters.find(x => x.id === btn.dataset.scHpfull); if (!c) return;
+        c.hp = getMaxHp(c);
+        ensureRecoveryState(c).deathSaves = { successes: 0, failures: 0, stabilized: false, dead: false };
+        saveState(); renderSessionTab(); lucide.createIcons(); showToast(`${c.name} canı dolduruldu.`);
+      }));
+      container.querySelectorAll('[data-sc-short]').forEach(btn => btn.addEventListener('click', () => {
+        const c = state.characters.find(x => x.id === btn.dataset.scShort); if (!c) return;
+        performShortRest(c, true); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-long]').forEach(btn => btn.addEventListener('click', () => {
+        const c = state.characters.find(x => x.id === btn.dataset.scLong); if (!c) return;
+        performLongRest(c); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-dsroll]').forEach(btn => btn.addEventListener('click', () => {
+        const c = state.characters.find(x => x.id === btn.dataset.scDsroll); if (!c) return;
+        rollDeathSave(c); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-dsstab]').forEach(btn => btn.addEventListener('click', () => {
+        const c = state.characters.find(x => x.id === btn.dataset.scDsstab); if (!c) return;
+        const r = ensureRecoveryState(c); r.deathSaves.stabilized = true; r.deathSaves.dead = false;
+        saveState(); renderSessionTab(); lucide.createIcons(); showToast(`${c.name} stabil.`);
+      }));
+      container.querySelectorAll('[data-sc-ds1hp]').forEach(btn => btn.addEventListener('click', () => {
+        const c = state.characters.find(x => x.id === btn.dataset.scDs1hp); if (!c) return;
+        c.hp = 1; ensureRecoveryState(c).deathSaves = { successes: 0, failures: 0, stabilized: false, dead: false };
+        saveState(); renderSessionTab(); lucide.createIcons(); showToast(`${c.name} 1 HP ile ayağa kalktı.`);
+      }));
+      container.querySelectorAll('[data-sc-dsrst]').forEach(btn => btn.addEventListener('click', () => {
+        const c = state.characters.find(x => x.id === btn.dataset.scDsrst); if (!c) return;
+        ensureRecoveryState(c).deathSaves = { successes: 0, failures: 0, stabilized: false, dead: false };
+        saveState(); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-att]').forEach(btn => btn.addEventListener('click', () => {
+        const [cid, d] = btn.dataset.scAtt.split('::');
+        const c = state.characters.find(x => x.id === cid); if (!c) return;
+        c.attention = Math.max(0, Math.min(3, (c.attention || 0) + Number(d)));
+        saveState(); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-exh]').forEach(btn => btn.addEventListener('click', () => {
+        const [cid, d] = btn.dataset.scExh.split('::');
+        const c = state.characters.find(x => x.id === cid); if (!c) return;
+        const r = ensureRecoveryState(c);
+        r.exhaustion = Math.max(0, Math.min(6, r.exhaustion + Number(d)));
+        saveState(); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-insp]').forEach(btn => btn.addEventListener('click', () => {
+        const c = state.characters.find(x => x.id === btn.dataset.scInsp); if (!c) return;
+        const r = ensureRecoveryState(c); r.inspiration = !r.inspiration;
+        saveState(); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-ammo]').forEach(btn => btn.addEventListener('click', () => {
+        const [cid, aType, act] = btn.dataset.scAmmo.split('::');
+        const c = state.characters.find(x => x.id === cid); if (!c) return;
+        ensureCharGear(c);
+        const st = c.ammo?.[aType]; if (!st) return;
+        if (act === 'reload') {
+          if (st.mags <= 0) { showToast('Yedek şarjör yok!'); return; }
+          st.mags -= 1; st.current = st.max;
+          if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `${c.name} şarjör doldurdu (${aType})`);
+        } else {
+          st.current = Math.max(0, Math.min(st.max, st.current + Number(act)));
+        }
+        saveState(); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-wdur]').forEach(btn => btn.addEventListener('click', () => {
+        const [cid, idxStr, act] = btn.dataset.scWdur.split('::');
+        const c = state.characters.find(x => x.id === cid); if (!c) return;
+        const w = c.weapons?.[Number(idxStr)]; if (!w || w.maxDur <= 0) return;
+        w.dur = act === 'fix' ? w.maxDur : Math.max(0, w.dur - 1);
+        saveState(); renderSessionTab(); lucide.createIcons();
+      }));
+      container.querySelectorAll('[data-sc-bikefix]').forEach(btn => btn.addEventListener('click', () => {
+        const c = state.characters.find(x => x.id === btn.dataset.scBikefix); if (!c) return;
+        ensureCharGear(c);
+        BIKE_PARTS.forEach(bp => { c.bikeParts[bp.id] = 100; });
+        c.bikeStatus = 'Sağlam';
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `${c.name} motoru %100 tamir edildi.`);
+        saveState(); renderSessionTab(); lucide.createIcons(); showToast(`${c.name} motoru %100 sağlam.`);
+      }));
     }
 
     function renderApp() {
@@ -8297,21 +9039,63 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
       saveState(); renderLoginView();
     });
 
-    document.getElementById('dmLoginForm').addEventListener('submit', (e) => {
+    document.getElementById('dmLoginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const pin = document.getElementById('loginDmPin').value.trim();
+      const email = (document.getElementById('loginDmEmail')?.value || '').trim();
+      const password = document.getElementById('loginDmPin').value;
       const errEl = document.getElementById('dmLoginError');
-      if (pin !== state.dmPin) { errEl.textContent = 'Hatalı anlatıcı şifresi.'; errEl.classList.remove('hidden'); return; }
+      const btn = document.getElementById('dmLoginSubmitBtn');
       errEl.classList.add('hidden');
-      state.session = { authenticated: true, role: 'dm', charId: null }; saveLocalSession(state.session); saveLocalTab('dm');
-      state.activeTab = 'dm';
-      document.getElementById('loginDmPin').value = '';
-      document.getElementById('loginModal').classList.add('hidden');
-      saveState(); renderLoginView();
+      if (!email || !password) {
+        errEl.textContent = 'E-posta ve şifre gerekli.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      if (!window._hazanSbClient && typeof initSupabaseRealtime === 'function') {
+        try { await initSupabaseRealtime(); } catch (_) {}
+      }
+      const sb = window._hazanSbClient;
+      if (!sb || !sb.auth) {
+        errEl.textContent = 'Supabase bağlantısı kurulamadı. Sayfayı yenileyip tekrar dene.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      const prevTxt = btn ? btn.innerHTML : '';
+      if (btn) { btn.disabled = true; btn.textContent = 'Doğrulanıyor...'; }
+      try {
+        const { data, error } = await sb.auth.signInWithPassword({ email, password });
+        if (error || !data?.user) {
+          throw new Error(error?.message || 'E-posta veya şifre hatalı.');
+        }
+        const { data: prof, error: pErr } = await sb
+          .from('hazan_profiles')
+          .select('role, display_name')
+          .eq('user_id', data.user.id)
+          .maybeSingle();
+        if (pErr || !prof || prof.role !== 'dm') {
+          await sb.auth.signOut();
+          throw new Error('Bu hesabın DM yetkisi yok (hazan_profiles role=dm olmalı).');
+        }
+        state.session = { authenticated: true, role: 'dm', charId: null, authUid: data.user.id, authEmail: data.user.email };
+        saveLocalSession(state.session);
+        saveLocalTab('session');
+        state.activeTab = 'session';
+        document.getElementById('loginDmPin').value = '';
+        document.getElementById('loginModal').classList.add('hidden');
+        if (typeof pullFromSupabase === 'function') try { await pullFromSupabase(true); } catch (_) {}
+        renderLoginView();
+        showToast('Supabase Auth doğrulandı — DM olarak giriş yapıldı!');
+      } catch (err) {
+        errEl.textContent = err?.message || 'Giriş yapılamadı.';
+        errEl.classList.remove('hidden');
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = prevTxt; if (window.lucide) lucide.createIcons(); }
+      }
     });
 
     document.getElementById('logoutBtn').addEventListener('click', () => {
       showPublicForm = false;
+      if (window._hazanSbClient?.auth) { try { window._hazanSbClient.auth.signOut(); } catch (_) {} }
       state.session = { authenticated: false, role: null, charId: null };
       clearLocalSession();
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(getSafePublicState(state))); } catch (_) {}
@@ -8533,14 +9317,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
               renderApp();
             }
           }
-          const activeUrl = normalizeCloudUrl(getActiveCloudUrl());
-          const autoEnabled = localStorage.getItem(CLOUD_AUTO_KEY) === '1' || Boolean(DEFAULT_CLOUD_SERVER_URL);
-          if (autoEnabled && activeUrl) {
-            pullStateFromCloud(true);
-            setInterval(() => {
-              if (localStorage.getItem(CLOUD_AUTO_KEY) === '1' || Boolean(DEFAULT_CLOUD_SERVER_URL)) pullStateFromCloud(true);
-            }, 10000);
-          }
+          // Legacy Google Sheets 10s polling kaldırıldı — sadece Supabase Realtime + IndexedDB aktif.
         } catch (e) {}
       }, 600);
     })();
@@ -8607,6 +9384,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
       try {
         if (_sbChannel) { try { await _sbClient.removeChannel(_sbChannel); } catch (_) {} }
         _sbClient = window.supabase.createClient(url, key);
+        window._hazanSbClient = _sbClient;
         const actorKey = getCurrentActorKey();
         _sbChannel = _sbClient.channel('hazan-live-room', {
           config: { broadcast: { self: false }, presence: { key: actorKey } }
@@ -9193,7 +9971,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
               const attrEff = (typeof getAttrEffectiveBonus === 'function') ? getAttrEffectiveBonus(ch, sk.attr) : Number(ch.attrs?.[sk.attr] || 0);
               const skScore = Number(ch.skills?.[sk.key] || 0);
               // Always add attribute bonus + skill bonus so e.g. Güç +4 adds +4 to Yumruk Kavgası!
-              const total = (ch.uncapped ? (skScore + attrEff) : (skScore > 0 ? Math.max(skScore, attrEff) : attrEff)) - armorPen;
+              const total = (skScore + attrEff) - armorPen;
               const attrShort = (ATTR_NAME_MAP[sk.attr] || sk.attr || '').slice(0, 3);
               items.push({
                 key: sk.key,
@@ -9382,6 +10160,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
         showBanner(roll);
       }
 
+      window._hazanPushLiveDice = pushRoll;
       function pushRoll(roll) {
         receiveRoll(roll, false);
         saveState();
