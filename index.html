@@ -2582,7 +2582,12 @@
       state = { ...remote };
       state.session = mySession;
       state.activeTab = myTab;
-      if (mergedChars.length) state.characters = mergedChars;
+      // Use remote character snapshot when remote state is newer (so DM approvals, reloads, armor & bike updates sync live!)
+      if (Number(remote._lastUpdatedAt || 0) >= Number(state._lastUpdatedAt || 0)) {
+        state.characters = mergeById(state.characters, remote.characters);
+      } else if (mergedChars.length) {
+        state.characters = mergeById(remote.characters, state.characters);
+      }
       state.pendingCharacters = mergedPending;
       setTimeout(() => { if (typeof refreshLoginPlayerDropdown === 'function') refreshLoginPlayerDropdown(); }, 20);
       if (mergedFeed.length) state.feedPosts = mergedFeed;
@@ -2608,6 +2613,7 @@
       saveToVaultIdb(state, false);
       scheduleCloudPush();
       if (typeof scheduleSupabaseSave === 'function') scheduleSupabaseSave();
+      if (window._hazanBroadcastState) window._hazanBroadcastState();
     }
 
     let state = loadState();
@@ -4263,7 +4269,11 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
           date: new Date().toLocaleDateString('tr-TR'),
           pinned: false
         });
-        saveState(); renderDmTab(); lucide.createIcons();
+        saveState();
+        if (typeof pushToSupabase === 'function') pushToSupabase(true);
+        if (window._hazanBroadcastStateNow) window._hazanBroadcastStateNow();
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity('DM', `${ch.name} karakterine ${o.itemName} teslim edildi`);
+        renderDmTab(); lucide.createIcons();
         showToast(`${o.itemName} onaylandı ve ${ch.name} karakterine verildi.`);
       }));
 
@@ -4272,7 +4282,10 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
         const o = state.marketOrders.find(x => x.id === btn.dataset.orderReject);
         if (!o) return;
         o.status = 'rejected';
-        saveState(); renderDmTab(); lucide.createIcons();
+        saveState();
+        if (typeof pushToSupabase === 'function') pushToSupabase(true);
+        if (window._hazanBroadcastStateNow) window._hazanBroadcastStateNow();
+        renderDmTab(); lucide.createIcons();
         showToast('Satın alma talebi reddedildi.');
       }));
 
@@ -5797,6 +5810,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
         c.clothingSlots[item.slot] = alreadyEq ? '' : item.id;
         saveState(); renderCharacterTab(); lucide.createIcons();
         const slotLbl = CLOTHING_SLOTS.find(s => s.id === item.slot)?.label || '';
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity(c.name, alreadyEq ? `${item.name} çıkardı` : `${item.name} giydi (${slotLbl})`);
         showToast(alreadyEq ? `${item.name} çıkarıldı (gardıropta).` : `${item.name} → ${slotLbl} yuvasına giyildi!`);
       }));
       container.querySelectorAll('[data-wardrobe-unequip]').forEach(btn => btn.addEventListener('click', (e) => {
@@ -5920,6 +5934,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
           st.mags -= 1;
           st.current = st.max;
           saveState(); renderCharacterTab(); lucide.createIcons();
+          if (window._hazanLogLiveActivity) window._hazanLogLiveActivity(c.name, `Şarjör değiştirdi (kalan yedek: ${st.mags})`);
           showToast(`Şarjör değiştirildi! Kalan yedek şarjör: ${st.mags}`);
         } else {
           st.current = st.max;
@@ -6131,6 +6146,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
           }
           w.dur = w.maxDur;
           saveState(); renderCharacterTab(); lucide.createIcons();
+          if (window._hazanLogLiveActivity) window._hazanLogLiveActivity(c.name, `${w.name} tamir etti`);
           showToast(`${w.name} tamir edildi${(!isDm() && cost > 0) ? ` (−${formatTL(cost)})` : ''}.`);
         } else {
           w.dur = Math.max(0, w.dur + Number(op));
@@ -6203,6 +6219,7 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
         BIKE_PARTS.forEach(p => { c.bikeParts[p.id] = 100; });
         c.bikeStatus = 'Sağlam';
         saveState(); renderCharacterTab(); lucide.createIcons();
+        if (window._hazanLogLiveActivity) window._hazanLogLiveActivity(c.name, `Motoru %100 tamir ettirdi`);
         showToast(`Motor %100 tamir edildi${(!isDm() && totalCost > 0) ? ` (−${formatTL(totalCost)})` : ''}!`);
       });
       container.querySelectorAll('[data-gear-qty]').forEach(btn => btn.addEventListener('click', () => {
@@ -8620,6 +8637,30 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
               window._hazanReceiveLiveRoll(payload.roll);
             }
           })
+          .on('broadcast', { event: 'state_sync' }, ({ payload }) => {
+            if (payload && payload.state && Array.isArray(payload.state.characters)) {
+              const rTs = Number(payload.state._lastUpdatedAt || 0);
+              if (rTs > Number(state._lastUpdatedAt || 0)) {
+                applyRemoteStateSafely(payload.state);
+                try { localStorage.setItem(STORAGE_KEY, JSON.stringify(getSafePublicState(state))); } catch (_) {}
+                if (state.session && state.session.authenticated) {
+                  // Preserve active input focus if user is currently typing
+                  const ae = document.activeElement;
+                  const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
+                  if (!typing) { renderApp(); }
+                } else if (typeof refreshLoginPlayerDropdown === 'function') {
+                  refreshLoginPlayerDropdown();
+                }
+              }
+            }
+          })
+          .on('broadcast', { event: 'live_activity' }, ({ payload }) => {
+            if (payload && payload.text) {
+              if (isDm()) {
+                showToast(`🔔 ${payload.text}`);
+              }
+            }
+          })
           .on('broadcast', { event: 'market_sync' }, ({ payload }) => {
             if (payload && Array.isArray(payload.marketOrders)) {
               state.marketOrders = mergeById(state.marketOrders, payload.marketOrders);
@@ -8671,6 +8712,35 @@ https://media.giphy.com/media/.../giphy.gif" class="w-full bg-zinc-950 border bo
         window._hazanBroadcastFeed = () => {
           if (_sbChannel) _sbChannel.send({ type: 'broadcast', event: 'feed_sync', payload: { feedPosts: state.feedPosts } });
           scheduleSupabaseSave();
+        };
+        let _stateBcTimer = null;
+        window._hazanBroadcastState = () => {
+          if (!_sbChannel) return;
+          if (_stateBcTimer) clearTimeout(_stateBcTimer);
+          _stateBcTimer = setTimeout(() => {
+            try { _sbChannel.send({ type: 'broadcast', event: 'state_sync', payload: { state: getSafePublicState(state) } }); } catch (_) {}
+          }, 260);
+        };
+        window._hazanBroadcastStateNow = () => {
+          if (!_sbChannel) return;
+          try { _sbChannel.send({ type: 'broadcast', event: 'state_sync', payload: { state: getSafePublicState(state) } }); } catch (_) {}
+        };
+        window._hazanLogLiveActivity = (actor, text) => {
+          if (!text) return;
+          const entry = {
+            id: 'log_' + Date.now() + '_' + Math.floor(Math.random() * 999),
+            session: state.sessionNumber,
+            author: actor || 'Oyuncu',
+            category: 'Olay',
+            title: text,
+            content: `${actor || 'Oyuncu'} • ${text}`,
+            timestamp: nowLabel(),
+            pinned: false
+          };
+          state.logs.unshift(entry);
+          if (_sbChannel) {
+            try { _sbChannel.send({ type: 'broadcast', event: 'live_activity', payload: { text: `${actor}: ${text}` } }); } catch (_) {}
+          }
         };
         window._hazanBroadcastMarket = (marketOrders) => {
           if (_sbChannel) _sbChannel.send({ type: 'broadcast', event: 'market_sync', payload: { marketOrders } });
